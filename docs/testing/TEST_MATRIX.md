@@ -23,6 +23,7 @@ Coverage status for all public APIs.
 | `PastePromptUseCase` | `ExecuteAsync` — focus restore fails | DONE |
 | `PastePromptUseCase` | `ExecuteAsync` — focus lost before paste | DONE |
 | `PastePromptUseCase` | `ExecuteAsync` — SendInput fails | DONE |
+| `PastePromptUseCase` | `ExecuteAsync` — clipboard locked | DONE |
 | `PastePromptUseCase` | `ExecuteAsync` — success path | DONE |
 | `ImportExportUseCase` | `ExportAsync` — empty repo | DONE |
 | `ImportExportUseCase` | `ExportAsync` — includes all fields | DONE |
@@ -30,6 +31,7 @@ Coverage status for all public APIs.
 | `ImportExportUseCase` | `ImportAsync` — empty prompts | DONE |
 | `ImportExportUseCase` | `ImportAsync` — invalid JSON | DONE |
 | `ImportExportUseCase` | Round-trip export/import | DONE |
+| `ImportExportUseCase` | `ImportAsync` — skips existing prompts | DONE |
 | `SearchRankingService` | `ParseQuery` | DONE |
 | `SearchRankingService` | `SearchAsync` | DONE |
 | `SearchRankingService` | `GetDefaultListAsync` | DONE |
@@ -44,6 +46,8 @@ Coverage status for all public APIs.
 | `SqlitePromptRepository` | FTS5 search | DONE |
 | `SqlitePromptRepository` | Pinned/Recent queries | DONE |
 | `SqlitePromptRepository` | Contract tests (7) | DONE |
+| `RegistryAutoStartService` | On/off | DONE |
+| `Win32ClipboardService` | Set, read, locked clipboard | TODO (needs the real clipboard) |
 | `SettingsService` | `Load` — missing file | DONE |
 | `SettingsService` | `Load` — corrupt JSON | DONE |
 | `SettingsService` | `Save` — creates directory | DONE |
@@ -61,6 +65,14 @@ Coverage status for all public APIs.
 | `PaletteViewModel` | MoveUp/MoveDown | DONE |
 | `PaletteViewModel` | Error handling | DONE |
 | `PaletteViewModel` | Expand/collapse | DONE |
+| `PaletteViewModel` | Loading more than 50 prompts | DONE |
+| `PaletteViewModel` | Reload in place: selection, expansion, overtaken loads | DONE |
+| `PaletteViewModel` | Copy confirmation | DONE |
+| `PaletteViewModel` | Undo delete | DONE |
+| `SettingsViewModel` | Hotkey, autostart, export, import | DONE |
+| `TagCompletion` | Suggest, accept | DONE |
+| `HotkeyText` | Format, allowed combinations | DONE |
+| `PaletteViewModel` | Open existing prompt from a duplicate warning | DONE |
 | `PaletteViewModel` | Snapshot test | DONE |
 | `PromptItemViewModel` | Preview text | DONE |
 | `PromptItemViewModel` | Meta label | DONE |
@@ -72,6 +84,7 @@ Coverage status for all public APIs.
 | `EditorViewModel` | SaveAsync — edit | DONE |
 | `EditorViewModel` | DeleteAsync | DONE |
 | `EditorViewModel` | Cancel | DONE |
+| `EditorViewModel` | Unsaved changes | DONE |
 | `EditorViewModel` | Tags parsing | DONE |
 | `TemplateDialogViewModel` | LoadVariables | DONE |
 | `TemplateDialogViewModel` | GetValues | DONE |
@@ -100,6 +113,17 @@ Coverage status for all public APIs.
 |------|--------|--------|
 | `App_Launches_WithoutCrashing` | DONE (scaffold) | self-hosted |
 | `App_TrayIcon_Exists` | DONE (scaffold) | self-hosted |
+| `QuickAdd_ThenEnter_PastesIntoTheOtherWindow` | DONE | self-hosted |
+| `DoubleClick_PromptCard_PastesIntoTheOtherWindow` | DONE | self-hosted |
+| `Enter_Template_AsksForFieldsThenPastes` | DONE | self-hosted |
+| `CtrlEnter_CopiesWithoutPasting` | DONE | self-hosted |
+| `CtrlN_OpensQuickAddMode` | DONE | self-hosted |
+| `Escape_ClearsSearchThenCloses` | DONE | self-hosted |
+| `Hotkey_PressedTwice_ShowsAndHides` | DONE | self-hosted |
+| `SecondLaunch_OpensPaletteOfTheRunningInstance` | DONE | self-hosted |
+| `Settings_NewHotkey_WorksAndIsSaved` | DONE | self-hosted |
+| `Delete_ThenCtrlZ_RestoresPrompt` | DONE | self-hosted |
+| `Editor_EscWithUnsavedText_AsksFirst` | DONE | self-hosted |
 
 ## Visual Regression Tests
 
