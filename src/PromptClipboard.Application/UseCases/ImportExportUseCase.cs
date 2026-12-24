@@ -2,11 +2,20 @@ namespace PromptClipboard.Application.UseCases;
 
 using PromptClipboard.Domain.Entities;
 using PromptClipboard.Domain.Interfaces;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
 public sealed class ImportExportUseCase
 {
+    // Prompts in any language stay readable in the file
+    private static readonly ExportJsonContext Json = new(new JsonSerializerOptions
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    });
+
     private readonly IPromptRepository _repository;
 
     public ImportExportUseCase(IPromptRepository repository)
@@ -33,17 +42,24 @@ public sealed class ImportExportUseCase
             }).ToList()
         };
 
-        return JsonSerializer.Serialize(export, ExportJsonContext.Default.ExportData);
+        return JsonSerializer.Serialize(export, Json.ExportData);
     }
 
-    public async Task<int> ImportAsync(string json, CancellationToken ct = default)
+    /// <summary>
+    /// Adds the prompts of an export. A prompt with the same title and text as an existing one is skipped,
+    /// so importing a file twice changes nothing. Throws <see cref="JsonException"/> if it is not an export.
+    /// </summary>
+    public async Task<ImportResult> ImportAsync(string json, CancellationToken ct = default)
     {
-        var data = JsonSerializer.Deserialize(json, ExportJsonContext.Default.ExportData)
-            ?? throw new InvalidOperationException("Invalid import data");
+        var data = JsonSerializer.Deserialize(json, Json.ExportData)
+            ?? throw new JsonException("The file is empty");
 
-        var count = 0;
+        var known = (await _repository.GetAllAsync(ct)).Select(p => (p.Title, p.Body)).ToHashSet();
+        var imported = 0;
         foreach (var ep in data.Prompts)
         {
+            if (!known.Add((ep.Title, ep.Body))) continue;
+
             var prompt = new Prompt
             {
                 Title = ep.Title,
@@ -55,17 +71,20 @@ public sealed class ImportExportUseCase
             };
             prompt.SetTags(ep.Tags);
             await _repository.CreateAsync(prompt, ct);
-            count++;
+            imported++;
         }
 
-        return count;
+        return new ImportResult(imported, data.Prompts.Count - imported);
     }
 }
+
+public sealed record ImportResult(int Imported, int Skipped);
 
 public sealed class ExportData
 {
     public string SchemaVersion { get; set; } = "1.0";
     public DateTime ExportedAt { get; set; }
+    [JsonRequired]
     public List<ExportPrompt> Prompts { get; set; } = [];
 }
 
@@ -81,5 +100,4 @@ public sealed class ExportPrompt
 }
 
 [JsonSerializable(typeof(ExportData))]
-[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 internal partial class ExportJsonContext : JsonSerializerContext;

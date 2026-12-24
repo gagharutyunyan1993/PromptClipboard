@@ -41,24 +41,6 @@ public sealed class PaletteKeyboardRouterTests
         Assert.True(result.Handled);
     }
 
-    // --- Arrow keys with revealed prompt ---
-
-    [Fact]
-    public void ArrowDown_Revealed_ReturnsRevealDown()
-    {
-        var result = Route(Key.Down, showRevealed: true);
-        Assert.Equal(KeyRoutingAction.RevealDown, result.Action);
-        Assert.True(result.Handled);
-    }
-
-    [Fact]
-    public void ArrowUp_Revealed_ReturnsRevealUp()
-    {
-        var result = Route(Key.Up, showRevealed: true);
-        Assert.Equal(KeyRoutingAction.RevealUp, result.Action);
-        Assert.True(result.Handled);
-    }
-
     // --- Enter variants ---
 
     [Fact]
@@ -181,12 +163,90 @@ public sealed class PaletteKeyboardRouterTests
         Assert.False(result.Handled);
     }
 
+    // --- Copy ---
+
+    [Fact]
+    public void CtrlC_NoSelection_CopiesPrompt()
+        => AssertHandled(KeyRoutingAction.Copy, Route(Key.C, ModifierKeys.Control));
+
+    [Fact]
+    public void CtrlC_TextSelected_LeftToTextBox()
+        => AssertPassThrough(PaletteKeyboardRouter.Route(new KeyInput(Key.C, ModifierKeys.Control, false, HasTextSelection: true)));
+
+    [Fact]
+    public void CtrlC_QuickAdd_LeftToTextBox()
+        => AssertPassThrough(Route(Key.C, ModifierKeys.Control, isQuickAdd: true));
+
+    [Fact]
+    public void CtrlN_QuickAdd_HandledNoAction()
+        => AssertHandled(KeyRoutingAction.None, Route(Key.N, ModifierKeys.Control, isQuickAdd: true));
+
+    // --- Focus ---
+
+    [Theory]
+    [InlineData(Key.Enter, PaletteFocus.Button)]
+    [InlineData(Key.Space, PaletteFocus.Button)]
+    [InlineData(Key.Down, PaletteFocus.ComboBox)]
+    [InlineData(Key.Enter, PaletteFocus.OpenComboBox)]
+    [InlineData(Key.Escape, PaletteFocus.OpenComboBox)]
+    public void Key_FocusedControlNeedsIt_PassesThrough(Key key, PaletteFocus focus)
+        => AssertPassThrough(PaletteKeyboardRouter.Route(new KeyInput(key, ModifierKeys.None, false, focus)));
+
+    [Theory]
+    [InlineData(PaletteFocus.SearchBox, false, true)]
+    [InlineData(PaletteFocus.SearchBox, true, false)]
+    [InlineData(PaletteFocus.Other, true, true)]
+    public void Delete_DependsOnFocusAndSearchText(PaletteFocus focus, bool hasSearchText, bool deletesPrompt)
+    {
+        var result = PaletteKeyboardRouter.Route(new KeyInput(Key.Delete, ModifierKeys.None, false, focus, HasSearchText: hasSearchText));
+        Assert.Equal(deletesPrompt ? KeyRoutingAction.Delete : KeyRoutingAction.None, result.Action);
+        Assert.Equal(deletesPrompt, result.Handled);
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    public void CtrlZ_UndoesDeleteUnlessTheTextNeedsIt(bool canUndo, bool hasSearchText, bool undoes)
+    {
+        var result = PaletteKeyboardRouter.Route(new KeyInput(
+            Key.Z, ModifierKeys.Control, false, HasSearchText: hasSearchText, CanUndoDelete: canUndo));
+        Assert.Equal(new KeyRoutingResult(undoes ? KeyRoutingAction.UndoDelete : KeyRoutingAction.None, undoes), result);
+    }
+
+    // --- List shortcuts ---
+
+    [Theory]
+    [InlineData(Key.PageDown, ModifierKeys.None, KeyRoutingAction.PageDown)]
+    [InlineData(Key.PageUp, ModifierKeys.None, KeyRoutingAction.PageUp)]
+    [InlineData(Key.Home, ModifierKeys.Control, KeyRoutingAction.MoveToFirst)]
+    [InlineData(Key.End, ModifierKeys.Control, KeyRoutingAction.MoveToLast)]
+    [InlineData(Key.Down, ModifierKeys.Control, KeyRoutingAction.ScrollDown)]
+    [InlineData(Key.Up, ModifierKeys.Control, KeyRoutingAction.ScrollUp)]
+    [InlineData(Key.Space, ModifierKeys.Control, KeyRoutingAction.ToggleExpanded)]
+    [InlineData(Key.C, ModifierKeys.Control | ModifierKeys.Shift, KeyRoutingAction.CopyRaw)]
+    [InlineData(Key.E, ModifierKeys.Control, KeyRoutingAction.OpenEditor)]
+    [InlineData(Key.D, ModifierKeys.Control, KeyRoutingAction.Duplicate)]
+    [InlineData(Key.P, ModifierKeys.Control, KeyRoutingAction.TogglePin)]
+    [InlineData(Key.F, ModifierKeys.Control, KeyRoutingAction.FocusSearch)]
+    [InlineData(Key.OemComma, ModifierKeys.Control, KeyRoutingAction.OpenSettings)]
+    public void Shortcut_ListMode_ReturnsAction(Key key, ModifierKeys modifiers, KeyRoutingAction expected)
+    {
+        AssertHandled(expected, Route(key, modifiers));
+        AssertPassThrough(Route(key, modifiers, isQuickAdd: true));
+    }
+
     // --- Helpers ---
+
+    private static void AssertHandled(KeyRoutingAction expected, KeyRoutingResult result)
+        => Assert.Equal(new KeyRoutingResult(expected, true), result);
+
+    private static void AssertPassThrough(KeyRoutingResult result)
+        => Assert.Equal(new KeyRoutingResult(KeyRoutingAction.None, false), result);
 
     private static KeyRoutingResult Route(
         Key key,
         ModifierKeys modifiers = ModifierKeys.None,
-        bool isQuickAdd = false,
-        bool showRevealed = false)
-        => PaletteKeyboardRouter.Route(new KeyInput(key, modifiers, isQuickAdd, showRevealed));
+        bool isQuickAdd = false)
+        => PaletteKeyboardRouter.Route(new KeyInput(key, modifiers, isQuickAdd));
 }

@@ -29,7 +29,7 @@
 ## Features
 
 - **Global hotkey** (`Ctrl+Shift+Q`) — summon the palette from any app, paste directly
-- **Smart search** — fuzzy matching, tag filtering (`#tag`), language filter (`lang:ru`)
+- **Smart search** — finds words by their beginning, tag filtering (`#tag`), language filter (`lang:ru`)
 - **Template variables** — `{{name}}`, defaults (`{{tone|default=formal}}`), interactive dialog
 - **Smart body preview** — long prompts show a condensed first line with metadata badge and expandable preview
 - **Pin & organize** — pin frequently used prompts, tag-based organization
@@ -37,7 +37,10 @@
 - **Caret-aware positioning** — palette appears near the text cursor
 - **System tray** — runs in background, minimal footprint
 - **Local storage** — SQLite database, all data stays on your machine
-- **Import/Export** — JSON-based backup and sharing
+- **Copy with confirmation** — the whole prompt or a selected part; says so when another app blocks the clipboard
+- **Undo delete** — restore the last deleted prompt with `Ctrl+Z`
+- **Import/Export** — JSON-based backup and sharing, in Settings
+- **Start with Windows** — optional, in Settings or the tray menu
 
 ## Screenshots
 
@@ -53,9 +56,9 @@
 |---|---|---|---|
 | ![Empty Results](docs/screenshots/05-empty-results.png) | ![Template Dialog](docs/screenshots/06-template-dialog.png) | ![Code Search](docs/screenshots/07-search-code.png) | ![New Prompt](docs/screenshots/08-new-prompt.png) |
 
-| New Prompt (Filled) | Edit Prompt |
-|---|---|
-| ![New Prompt Filled](docs/screenshots/09-new-prompt-filled.png) | ![Edit Prompt](docs/screenshots/10-edit-prompt.png) |
+| New Prompt (Filled) | Edit Prompt | Settings |
+|---|---|---|
+| ![New Prompt Filled](docs/screenshots/09-new-prompt-filled.png) | ![Edit Prompt](docs/screenshots/10-edit-prompt.png) | ![Settings](docs/screenshots/11-settings.png) |
 
 ## Installation
 
@@ -85,12 +88,25 @@
 | Shortcut | Action |
 |---|---|
 | `Ctrl+Shift+Q` | Toggle palette |
-| `Enter` | Paste prompt into target window |
-| `Ctrl+Enter` | Copy to clipboard (no paste) |
-| `Alt+Enter` | Open editor |
+| `Enter` | Paste prompt into target window (copy it when the palette was opened from the tray) |
+| `Ctrl+Enter` | Copy to clipboard and close (no paste) |
+| `Ctrl+C` | Copy the prompt, or the text selected in an expanded card |
+| `Ctrl+Shift+C` | Copy without filling in template fields |
+| `Ctrl+Space` | Show the whole text |
+| `Alt+Enter`, `Ctrl+E` | Open editor |
+| `Ctrl+D` | Duplicate |
+| `Ctrl+P` | Pin / unpin |
+| `Del` | Delete |
+| `Ctrl+Z` | Restore the last deleted prompt |
+| `Ctrl+,` | Settings: hotkey, start with Windows, export and import |
+| `PgUp`, `PgDn`, `Ctrl+Home`, `Ctrl+End` | Move through the list |
+| `Ctrl+Up`, `Ctrl+Down` | Scroll without changing the selection |
 | `Esc` | Clear search / close palette |
-| Type to search | Fuzzy search across titles and body |
-| `#tag` | Filter by tag |
+| Type to search | Search titles, body and tags; `"exact phrase"` for whole words |
+| `#tag`, `-#tag`, `-word` | With the tag, without the tag, without the word |
+| `lang:en`, `folder:work`, `is:pinned`, `is:template` | Filter; use quotes for spaces: `folder:"My work"` |
+| `Ctrl+N` | Quick add |
+| `Ctrl+Alt+N` | New prompt in the editor |
 
 ### Template Variables
 
@@ -105,16 +121,22 @@ When you paste a template prompt, a dialog appears to fill in the values.
 
 ### Settings
 
-Configuration is stored in `%APPDATA%/PromptClipboard/settings.json`:
+Press `Ctrl+,` in the palette or choose Settings in the tray menu. The configuration is stored in `%APPDATA%/PromptClipboard/settings.json`:
 
 ```json
 {
   "hotkey": "Ctrl+Shift+Q",
+  "hotkeyModifiers": 6,
+  "hotkeyVk": 81,
   "pasteDelayMs": 50,
   "restoreDelayMs": 150,
   "autoStart": false
 }
 ```
+
+Change the hotkey in Settings: `hotkey` is only its name, the app registers `hotkeyModifiers` and `hotkeyVk`.
+
+To keep data in another folder, set the environment variable `PROMPTCLIPBOARD_DATA_DIR`. Such an instance runs next to the normal one.
 
 ## Architecture
 
@@ -130,6 +152,9 @@ tests/
   PromptClipboard.Domain.Tests/
   PromptClipboard.Application.Tests/
   PromptClipboard.Infrastructure.Tests/
+  PromptClipboard.App.Tests/
+  PromptClipboard.TestContracts/   # Shared repository contract
+  PromptClipboard.E2E.Tests/       # Real keyboard and mouse, needs a desktop
 ```
 
 ### Tech Stack
@@ -137,7 +162,7 @@ tests/
 | Component | Technology |
 |---|---|
 | UI Framework | WPF (.NET 8) |
-| Database | SQLite via Dapper |
+| Database | SQLite (Microsoft.Data.Sqlite) |
 | DI Container | Microsoft.Extensions.DependencyInjection |
 | MVVM | CommunityToolkit.Mvvm |
 | Logging | Serilog |

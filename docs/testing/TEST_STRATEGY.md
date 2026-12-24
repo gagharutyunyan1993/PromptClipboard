@@ -85,6 +85,12 @@ dotnet test --filter "Category!=E2E&Category!=Visual&Category!=Smoke" \
   /p:ExcludeByFile="**/obj/**/*.cs"
 ```
 
+### E2E tests
+Build first. The tests start the built app on a temporary data folder with its own hotkey, so your prompts and a running
+installed copy stay untouched. They send real keyboard and mouse input: use an unlocked session with a visible desktop
+(not a minimized Remote Desktop window) and do not type meanwhile. A failure leaves a screenshot in
+`%TEMP%\pc-e2e-failure.png`.
+
 ## How to Update Snapshot Baselines
 
 ### Text snapshots (Verify):

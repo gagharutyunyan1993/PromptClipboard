@@ -191,4 +191,50 @@ public class SearchQueryParserTests
         var result = SearchQueryParser.Parse("folder:work folder:personal");
         Assert.Equal("work", result.FolderFilter);
     }
+
+    [Fact]
+    public void Parse_QuotedTerm_IsExact()
+    {
+        var result = SearchQueryParser.Parse("\"exact phrase\" hello");
+        Assert.Equal(["exact phrase"], result.ExactTerms);
+        Assert.Equal(["exact phrase", "hello"], result.FreeTextTerms);
+    }
+
+    [Fact]
+    public void Parse_QuotedValuesAfterPrefix_KeepSpaces()
+    {
+        var result = SearchQueryParser.Parse("folder:\"My folder\" #\"Code Review\" -#\"old stuff\" -\"bad phrase\" lang:en");
+        Assert.Equal("My folder", result.FolderFilter);
+        Assert.Equal(["code review"], result.IncludeTags);
+        Assert.Equal(["old stuff"], result.ExcludeTags);
+        Assert.Equal(["bad phrase"], result.ExcludeWords);
+        Assert.Equal("en", result.LangFilter);
+        Assert.Empty(result.FreeTextTerms);
+    }
+
+    [Theory]
+    [InlineData("email")]
+    [InlineData("code review")]
+    [InlineData("say \"hi\" now")]
+    [InlineData("\"quoted")]
+    public void ToTagToken_ParsedBack_GivesSameTag(string tag)
+    {
+        var result = SearchQueryParser.Parse(SearchQueryParser.ToTagToken(tag));
+        Assert.Equal([tag], result.IncludeTags);
+        Assert.Empty(result.FreeTextTerms);
+    }
+
+    [Theory]
+    [InlineData("#")]
+    [InlineData("-")]
+    [InlineData("\"")]
+    [InlineData("\"\"")]
+    [InlineData("lang:")]
+    public void Parse_HalfTypedToken_DoesNotFilter(string text)
+    {
+        var result = SearchQueryParser.Parse(text);
+        Assert.Empty(result.IncludeTags);
+        Assert.Empty(result.ExcludeWords);
+        Assert.Null(result.LangFilter);
+    }
 }

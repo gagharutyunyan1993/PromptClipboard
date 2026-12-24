@@ -111,7 +111,7 @@ internal sealed class FakePromptRepository : IPromptRepository, IAdvancedSearchR
         }
 
         if (!string.IsNullOrWhiteSpace(query.FolderFilter))
-            results = results.Where(p => p.Folder == query.FolderFilter);
+            results = results.Where(p => p.Folder.Equals(query.FolderFilter, StringComparison.OrdinalIgnoreCase));
 
         if (!string.IsNullOrWhiteSpace(query.LangFilter))
             results = results.Where(p => p.Lang.Equals(query.LangFilter, StringComparison.OrdinalIgnoreCase));
@@ -120,7 +120,7 @@ internal sealed class FakePromptRepository : IPromptRepository, IAdvancedSearchR
             results = results.Where(p => p.IsPinned);
 
         if (query.HasTemplate == true)
-            results = results.Where(p => p.Body.Contains("{{"));
+            results = results.Where(p => p.HasTemplateVariables());
 
         if (query.RecentLimit.HasValue)
             results = results.Where(p => p.LastUsedAt.HasValue);
@@ -133,7 +133,7 @@ internal sealed class FakePromptRepository : IPromptRepository, IAdvancedSearchR
             _ => results.OrderByDescending(p => p.IsPinned).ThenByDescending(p => p.LastUsedAt ?? p.CreatedAt).ThenByDescending(p => p.UseCount).ThenByDescending(p => p.Id),
         };
 
-        var limit = query.RecentLimit ?? (SearchDefaults.MaxResults + 1);
+        var limit = query.RecentLimit ?? (query.Limit + 1);
         return Task.FromResult(results.Take(limit).ToList());
     }
 }

@@ -11,13 +11,13 @@ public class FtsQueryBuilderTests
         var query = new SearchQuery { FreeTextTerms = ["hello", "world"] };
         var result = FtsQueryBuilder.Build(query);
         Assert.NotNull(result);
-        Assert.Equal("\"hello\" \"world\"", result);
+        Assert.Equal("\"hello\"* \"world\"*", result);
     }
 
     [Fact]
     public void Build_QuotedPhrase_PreservedAsOneToken()
     {
-        var query = new SearchQuery { FreeTextTerms = ["exact phrase"] };
+        var query = new SearchQuery { FreeTextTerms = ["exact phrase"], ExactTerms = ["exact phrase"] };
         var result = FtsQueryBuilder.Build(query);
         Assert.Equal("\"exact phrase\"", result);
     }
@@ -40,7 +40,7 @@ public class FtsQueryBuilderTests
         };
         var result = FtsQueryBuilder.Build(query);
         Assert.NotNull(result);
-        Assert.Equal("\"hello\" NOT \"old\"", result);
+        Assert.Equal("\"hello\"* NOT \"old\"", result);
     }
 
     [Fact]
@@ -49,7 +49,7 @@ public class FtsQueryBuilderTests
         var query = new SearchQuery { FreeTextTerms = ["say \"hello\""] };
         var result = FtsQueryBuilder.Build(query);
         Assert.NotNull(result);
-        Assert.Equal("\"say \"\"hello\"\"\"", result);
+        Assert.Equal("\"say \"\"hello\"\"\"*", result);
     }
 
     [Fact]

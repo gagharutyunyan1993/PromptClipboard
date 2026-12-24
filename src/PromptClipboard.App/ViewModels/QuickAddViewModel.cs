@@ -2,6 +2,7 @@ namespace PromptClipboard.App.ViewModels;
 
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using PromptClipboard.App.Helpers;
 using PromptClipboard.Application.Services;
 using PromptClipboard.Domain.Entities;
 using PromptClipboard.Domain.Interfaces;
@@ -33,6 +34,9 @@ public partial class QuickAddViewModel : ObservableObject
     private bool _isPinned;
 
     [ObservableProperty]
+    private string? _errorText;
+
+    [ObservableProperty]
     private string? _duplicateWarning;
 
     [ObservableProperty]
@@ -45,6 +49,7 @@ public partial class QuickAddViewModel : ObservableObject
 
     public event Action<long>? PromptCreated;
     public event Action? Cancelled;
+    public event Action<long>? OpenExistingRequested;
 
     private List<string> _allTags = [];
 
@@ -63,12 +68,14 @@ public partial class QuickAddViewModel : ObservableObject
         TagsInput = prefillTags ?? string.Empty;
         Lang = prefillLang ?? string.Empty;
         IsPinned = false;
+        ErrorText = null;
         DuplicateWarning = null;
         DuplicateId = null;
         DuplicateSeverity = DuplicateSeverity.None;
         _ = LoadTagsAsync();
     }
 
+    [RelayCommand]
     public void Cancel()
     {
         Cancelled?.Invoke();
@@ -95,23 +102,12 @@ public partial class QuickAddViewModel : ObservableObject
     private void UpdateTagSuggestions(string input)
     {
         TagSuggestions.Clear();
-        if (string.IsNullOrWhiteSpace(input) || _allTags.Count == 0) return;
-
-        var lastTag = input.Split(',').Last().Trim().ToLowerInvariant();
-        if (string.IsNullOrEmpty(lastTag)) return;
-
-        var existingTags = input.Split(',')
-            .Select(t => t.Trim().ToLowerInvariant())
-            .Where(t => !string.IsNullOrEmpty(t))
-            .ToHashSet();
-
-        foreach (var tag in _allTags)
-        {
-            if (tag.Contains(lastTag, StringComparison.OrdinalIgnoreCase) && !existingTags.Contains(tag))
-                TagSuggestions.Add(tag);
-            if (TagSuggestions.Count >= 5) break;
-        }
+        foreach (var tag in TagCompletion.Suggest(_allTags, input))
+            TagSuggestions.Add(tag);
     }
+
+    [RelayCommand]
+    private void AcceptTag(string tag) => TagsInput = TagCompletion.Accept(TagsInput, tag);
 
     [RelayCommand]
     private async Task SaveAsync()
@@ -138,13 +134,11 @@ public partial class QuickAddViewModel : ObservableObject
     [RelayCommand]
     private void OpenDuplicate()
     {
-        // Signal to VM to switch to list and select the duplicate
-        if (DuplicateId.HasValue)
-        {
-            DuplicateWarning = null;
-            DuplicateSeverity = DuplicateSeverity.None;
-            Cancelled?.Invoke();
-        }
+        if (DuplicateId is not { } id) return;
+        DuplicateWarning = null;
+        DuplicateSeverity = DuplicateSeverity.None;
+        Cancelled?.Invoke();
+        OpenExistingRequested?.Invoke(id);
     }
 
     [RelayCommand]
@@ -203,9 +197,10 @@ public partial class QuickAddViewModel : ObservableObject
 
     private async Task CreatePromptAsync()
     {
+        ErrorText = null;
         var prompt = new Prompt
         {
-            Title = Title.Trim(),
+            Title = string.IsNullOrWhiteSpace(Title) ? Prompt.TitleFromBody(Body) : Title.Trim(),
             Body = Body,
             Lang = Lang.Trim(),
             IsPinned = IsPinned,
@@ -233,6 +228,7 @@ public partial class QuickAddViewModel : ObservableObject
         catch (Exception ex)
         {
             _log.Error(ex, "QuickAdd save failed");
+            ErrorText = "Couldn't save the prompt. Your text is still here, try again.";
         }
     }
 }

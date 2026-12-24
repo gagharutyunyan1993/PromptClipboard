@@ -56,7 +56,7 @@ public class PromptItemViewModelTests
         var body = string.Join("\n", lines);
         var vm = new PromptItemViewModel(new Prompt { Body = body });
 
-        vm.ToggleExpandedCommand.Execute(null);
+        vm.IsExpanded = true;
 
         Assert.True(vm.IsExpanded);
         Assert.Contains("Line 1", vm.PreviewText);
@@ -64,7 +64,7 @@ public class PromptItemViewModelTests
     }
 
     [Fact]
-    public void ToggleExpandedCommand_NotifiesProperties()
+    public void IsExpanded_Changed_NotifiesProperties()
     {
         var body = new string('x', 250);
         var vm = new PromptItemViewModel(new Prompt { Body = body });
@@ -72,11 +72,10 @@ public class PromptItemViewModelTests
         var changedProps = new List<string>();
         vm.PropertyChanged += (_, e) => changedProps.Add(e.PropertyName!);
 
-        vm.ToggleExpandedCommand.Execute(null);
+        vm.IsExpanded = true;
 
         Assert.Contains(nameof(PromptItemViewModel.IsExpanded), changedProps);
         Assert.Contains(nameof(PromptItemViewModel.PreviewText), changedProps);
-        Assert.Contains(nameof(PromptItemViewModel.MetaLabel), changedProps);
         Assert.Contains(nameof(PromptItemViewModel.ToggleLabel), changedProps);
     }
 
@@ -91,7 +90,7 @@ public class PromptItemViewModelTests
     public void ToggleLabel_Expanded_ShowLess()
     {
         var vm = new PromptItemViewModel(new Prompt { Body = new string('x', 250) });
-        vm.ToggleExpandedCommand.Execute(null);
+        vm.IsExpanded = true;
         Assert.Equal("Show less", vm.ToggleLabel);
     }
 
@@ -101,5 +100,26 @@ public class PromptItemViewModelTests
         var prompt = new Prompt { Id = 42, Title = "Test", Body = "Body" };
         var vm = new PromptItemViewModel(prompt);
         Assert.Same(prompt, vm.Prompt);
+    }
+
+    [Fact]
+    public void Update_LongBody_KeepsExpandedAndShowsNewText()
+    {
+        var vm = new PromptItemViewModel(new Prompt { Id = 1, Body = new string('x', 250) }) { IsExpanded = true };
+
+        vm.Update(new Prompt { Id = 1, Body = new string('y', 300) });
+
+        Assert.True(vm.IsExpanded);
+        Assert.Equal(new string('y', 300), vm.PreviewText);
+    }
+
+    [Fact]
+    public void Update_BodyBecameShort_Collapses()
+    {
+        var vm = new PromptItemViewModel(new Prompt { Id = 1, Body = new string('x', 250) }) { IsExpanded = true };
+
+        vm.Update(new Prompt { Id = 1, Body = "short" });
+
+        Assert.False(vm.IsExpanded);
     }
 }

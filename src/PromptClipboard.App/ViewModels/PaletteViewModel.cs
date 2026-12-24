@@ -2,6 +2,7 @@ namespace PromptClipboard.App.ViewModels;
 
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using PromptClipboard.Application.Models;
 using PromptClipboard.Application.Services;
 using PromptClipboard.Domain;
 using PromptClipboard.Domain.Entities;
@@ -10,33 +11,33 @@ using PromptClipboard.Domain.Models;
 using Serilog;
 using System.Collections.ObjectModel;
 
+public sealed record SortOption(SortMode Mode, string Name)
+{
+    public override string ToString() => Name;
+}
+
 public partial class PaletteViewModel : ObservableObject
 {
     private readonly SearchRankingService _searchService;
     private readonly IPromptRepository _repository;
     private readonly ILogger _log;
     private readonly int _debounceMs;
+
     private CancellationTokenSource? _searchCts;
-
-    // P0.3: search result metadata
-    private bool _hasMoreResults;
-    private bool _isTruncated;
-
-    // P0.6: selection restore
-    private string? _lastLoadedQueryFingerprint;
-
-    // P0.4: total count for empty states
-    private int _cachedTotalCount;
-
-    // P0.4: transient load error
-    private string? _transientLoadError;
-
-    // P1.6: chip mutual exclusion and P2.5 RevealNewPrompt suppress guard
+    private Task _pendingSearch = Task.CompletedTask;
+    private int _loadGeneration;
+    private bool _isLoadingMore;
     private bool _suppressRequery;
 
-    // P2 scaffold
-    private long? _pendingNewPromptId;
-    private PromptItemViewModel? _revealedPrompt;
+    // What the list on the screen was loaded with
+    private string? _loadedQueryKey;
+    private int _limit = SearchDefaults.MaxResults;
+    private bool _hasMoreResults;
+    private bool _isTruncated;
+    private int _totalCount;
+
+    private int _toastGeneration;
+    private Prompt? _lastDeleted;
 
     [ObservableProperty]
     private PaletteMode _mode = PaletteMode.List;
@@ -48,23 +49,21 @@ public partial class PaletteViewModel : ObservableObject
     private PromptItemViewModel? _selectedPrompt;
 
     [ObservableProperty]
-    private int _selectedIndex;
-
-    [ObservableProperty]
     private bool _isPasting;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EnterHint))]
     private bool _hasTarget;
 
-    // P1.5: Sort mode (visible only when no chip overrides sort)
     [ObservableProperty]
     private SortMode _currentSortMode = SortMode.Relevance;
 
-    // P1.6: Quick filter chips
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanChangeSort))]
     private bool _isFilterPinned;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanChangeSort))]
     private bool _isFilterRecent;
 
     [ObservableProperty]
@@ -73,7 +72,42 @@ public partial class PaletteViewModel : ObservableObject
     [ObservableProperty]
     private string? _updateVersion;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowLoadError))]
+    [NotifyPropertyChangedFor(nameof(ShowEmptyDatabase))]
+    [NotifyPropertyChangedFor(nameof(ShowNoResults))]
+    private string? _transientLoadError;
+
+    /// <summary>A saved prompt that the current search hides; the banner offers to show it.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowNewPromptBanner))]
+    private long? _pendingNewPromptId;
+
+    [ObservableProperty]
+    private string? _toastText;
+
+    [ObservableProperty]
+    private bool _toastIsError;
+
+    [ObservableProperty]
+    private bool _toastOffersUndo;
+
     public ObservableCollection<PromptItemViewModel> Prompts { get; } = [];
+
+    public IReadOnlyList<SortOption> SortOptions { get; } =
+    [
+        new(SortMode.Relevance, "Relevance"),
+        new(SortMode.Recent, "Recently used"),
+        new(SortMode.MostUsed, "Most used"),
+        new(SortMode.PinnedFirst, "Pinned first"),
+    ];
+
+    /// <summary>Position of <see cref="SelectedPrompt"/> in the list, -1 when nothing is selected.</summary>
+    public int SelectedIndex
+    {
+        get => SelectedPrompt == null ? -1 : Prompts.IndexOf(SelectedPrompt);
+        set => SelectedPrompt = value >= 0 && value < Prompts.Count ? Prompts[value] : null;
+    }
 
     public int ResultCount => Prompts.Count;
 
@@ -81,49 +115,50 @@ public partial class PaletteViewModel : ObservableObject
     {
         get
         {
-            if (Prompts.Count == 0)
-                return _isTruncated ? "Query truncated to 20 tokens" : string.Empty;
-            var text = _hasMoreResults
-                ? $"Showing {SearchDefaults.MaxResults}+"
-                : $"Showing {Prompts.Count}";
-            if (_isTruncated) text += " (query truncated)";
-            return text;
+            var text = Prompts.Count switch
+            {
+                0 => string.Empty,
+                1 when !_hasMoreResults => "1 prompt",
+                _ => $"{Prompts.Count}{(_hasMoreResults ? "+" : string.Empty)} prompts",
+            };
+            return _isTruncated ? $"{text} (only the first 20 words were used)".Trim() : text;
         }
     }
 
-    public bool ShowEmptyDatabase => Prompts.Count == 0 && _cachedTotalCount == 0;
-    public bool ShowNoResults => Prompts.Count == 0 && _cachedTotalCount > 0;
-    public bool ShowNewPromptBanner => _pendingNewPromptId.HasValue;
+    public bool ShowEmptyDatabase => Prompts.Count == 0 && _totalCount == 0 && !ShowLoadError;
+    public bool ShowNoResults => Prompts.Count == 0 && _totalCount > 0 && !ShowLoadError;
+    public bool ShowLoadError => TransientLoadError != null;
+    public bool ShowNewPromptBanner => PendingNewPromptId.HasValue;
 
-    public string? TransientLoadError => _transientLoadError;
-    public bool ShowLoadError => _transientLoadError != null;
+    /// <summary>The Pinned and Recent chips bring their own order.</summary>
+    public bool CanChangeSort => !IsFilterPinned && !IsFilterRecent;
 
-    public PromptItemViewModel? RevealedPrompt
-    {
-        get => _revealedPrompt;
-        private set
-        {
-            _revealedPrompt = value;
-            OnPropertyChanged(nameof(RevealedPrompt));
-            OnPropertyChanged(nameof(ShowRevealedPrompt));
-        }
-    }
-
-    public bool ShowRevealedPrompt => RevealedPrompt != null;
+    /// <summary>What Enter does: without a target window there is nowhere to paste.</summary>
+    public string EnterHint => HasTarget ? "paste" : "copy";
 
     public QuickAddViewModel? QuickAdd { get; private set; }
 
-    public event Action? UpdateRequested;
-
     public event Action<Prompt>? PasteRequested;
     public event Action<Prompt>? PasteAsTextRequested;
-    public event Action<Prompt>? EditRequested;
-    public event Action? CreateRequested;
-    public event Action<string, string?, string?>? CreateWithTitleRequested;
-    public event Action? CloseRequested;
     public event Action<Prompt>? CopyRequested;
+    public event Action<Prompt>? CopyRawRequested;
+    public event Action<string>? CopyTextRequested;
+    public event Action<Prompt>? EditRequested;
+    public event Action<Prompt>? DuplicateRequested;
     public event Action<Prompt>? PinToggleRequested;
     public event Action<Prompt>? DeleteRequested;
+    public event Action? CreateRequested;
+    public event Action<string, string?, string?>? CreateWithTitleRequested;
+    public event Action<Prompt>? UndoDeleteRequested;
+    public event Action? SettingsRequested;
+    public event Action? UpdateRequested;
+    public event Action? CloseRequested;
+
+    // For the view. A mouse click does not raise SelectionScrollRequested: a card that moves
+    // between the two clicks of a double-click would make the second one hit its neighbour.
+    public event Action? SelectionScrollRequested;
+    public event Action? ScrollToTopRequested;
+    public event Action? SearchFocusRequested;
 
     public PaletteViewModel(SearchRankingService searchService, IPromptRepository repository, ILogger log, int debounceMs = 150)
     {
@@ -131,379 +166,301 @@ public partial class PaletteViewModel : ObservableObject
         _repository = repository;
         _log = log;
         _debounceMs = debounceMs;
-        Prompts.CollectionChanged += (_, _) =>
-        {
-            OnPropertyChanged(nameof(ResultCount));
-            OnPropertyChanged(nameof(ResultCountText));
-            OnPropertyChanged(nameof(ShowEmptyDatabase));
-            OnPropertyChanged(nameof(ShowNoResults));
-        };
+        Prompts.CollectionChanged += (_, _) => NotifyListState();
     }
 
     public void InitializeQuickAdd(QuickAddViewModel quickAdd)
     {
         QuickAdd = quickAdd;
-        QuickAdd.PromptCreated += OnPromptCreated;
-        QuickAdd.Cancelled += () => Mode = PaletteMode.List;
+        quickAdd.PromptCreated += id =>
+        {
+            Mode = PaletteMode.List;
+            _ = ReloadAndSelectAsync(id);
+        };
+        quickAdd.Cancelled += () => Mode = PaletteMode.List;
+        quickAdd.OpenExistingRequested += id => _ = OpenExistingAsync(id);
         OnPropertyChanged(nameof(QuickAdd));
     }
 
     public void OnPaletteHidden()
     {
-        // SearchText is NOT cleared (persist across show/hide)
-        // Cleanup CTA banner
-        _pendingNewPromptId = null;
-        OnPropertyChanged(nameof(ShowNewPromptBanner));
-        // Cleanup reveal-card transient state
-        if (RevealedPrompt != null)
-            RevealedPrompt = null;
+        // SearchText stays: the next opening continues the same search
+        PendingNewPromptId = null;
+        HideToast();
+        foreach (var item in Prompts)
+            item.IsExpanded = false;
     }
 
-    public void SetTransientLoadError(string message)
+    // ── Loading ─────────────────────────────────────────────────────────
+
+    /// <summary>Loads the list for the current search and filters. Never throws: a failure shows the error banner.</summary>
+    /// <param name="query">Search text to use instead of <see cref="SearchText"/>.</param>
+    public Task LoadPromptsAsync(string? query = null, CancellationToken ct = default)
+        => LoadAsync(query ?? SearchText, limit: null, ct);
+
+    /// <summary>Reloads the list and the total count after prompts were changed.</summary>
+    [RelayCommand]
+    public async Task ReloadAsync()
     {
-        _transientLoadError = message;
-        OnPropertyChanged(nameof(TransientLoadError));
-        OnPropertyChanged(nameof(ShowLoadError));
+        await RefreshTotalCountAsync();
+        await LoadPromptsAsync();
+    }
+
+    /// <summary>Reloads the list and selects the prompt. If the current search hides it, offers to show it.</summary>
+    public async Task ReloadAndSelectAsync(long id)
+    {
+        await ReloadAsync();
+        if (!TrySelect(id))
+            PendingNewPromptId = id;
+    }
+
+    /// <summary>Adds the next page to the end of the list.</summary>
+    public async Task LoadMoreAsync()
+    {
+        if (!_hasMoreResults || _isLoadingMore) return;
+
+        _isLoadingMore = true;
+        try
+        {
+            await LoadAsync(SearchText, _limit + SearchDefaults.MaxResults, CancellationToken.None);
+        }
+        finally
+        {
+            _isLoadingMore = false;
+        }
     }
 
     public async Task RefreshTotalCountAsync(CancellationToken ct = default)
     {
-        _cachedTotalCount = await _repository.GetCountAsync(ct);
+        try
+        {
+            _totalCount = await _repository.GetCountAsync(ct);
+        }
+        catch (Exception ex)
+        {
+            // The list load that goes with it fails too and tells the user
+            _log.Warning(ex, "Counting prompts failed");
+        }
+        NotifyListState();
+    }
+
+    private async Task LoadAsync(string text, int? limit, CancellationToken ct)
+    {
+        var generation = ++_loadGeneration;
+        var query = BuildQuery(text);
+        var key = BuildQueryKey(query);
+        var sameQuery = string.Equals(key, _loadedQueryKey, StringComparison.OrdinalIgnoreCase);
+        var take = limit ?? (sameQuery ? _limit : SearchDefaults.MaxResults);
+
+        SearchResult result;
+        try
+        {
+            result = await _searchService.SearchAsync(query with { Limit = take }, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            if (generation != _loadGeneration) return;
+
+            _log.Error(ex, "Loading prompts failed for query '{Query}'", text);
+            if (!sameQuery)
+            {
+                // The old list does not match the new search
+                Prompts.Clear();
+                SelectedPrompt = null;
+                _loadedQueryKey = null;
+            }
+            TransientLoadError = "Couldn't load prompts. The log in the data folder has the details.";
+            return;
+        }
+
+        // Reads run in parallel: an older one may finish last
+        if (generation != _loadGeneration) return;
+
+        _loadedQueryKey = key;
+        _limit = take;
+        _hasMoreResults = result.HasMore;
+        _isTruncated = result.IsTruncated;
+        TransientLoadError = null;
+
+        if (sameQuery)
+            UpdateList(result.Items);
+        else
+            ReplaceList(result.Items);
+        NotifyListState();
+    }
+
+    private void ReplaceList(IReadOnlyList<Prompt> prompts)
+    {
+        Prompts.Clear();
+        foreach (var prompt in prompts)
+            Prompts.Add(new PromptItemViewModel(prompt));
+
+        SelectedIndex = 0;
+        ScrollToTopRequested?.Invoke();
+    }
+
+    /// <summary>Applies a reload of the same search in place, so the list keeps its scroll position.</summary>
+    private void UpdateList(IReadOnlyList<Prompt> prompts)
+    {
+        var selected = SelectedPrompt;
+        var index = SelectedIndex;
+
+        var ids = prompts.Select(p => p.Id).ToHashSet();
+        for (var i = Prompts.Count - 1; i >= 0; i--)
+        {
+            if (!ids.Contains(Prompts[i].Prompt.Id))
+                Prompts.RemoveAt(i);
+        }
+
+        for (var i = 0; i < prompts.Count; i++)
+        {
+            var at = i;
+            while (at < Prompts.Count && Prompts[at].Prompt.Id != prompts[i].Id)
+                at++;
+
+            if (at == Prompts.Count)
+            {
+                Prompts.Insert(i, new PromptItemViewModel(prompts[i]));
+                continue;
+            }
+            if (at != i)
+                Prompts.Move(at, i);
+            Prompts[i].Update(prompts[i]);
+        }
+
+        // When the selected prompt is gone, the next one takes its place
+        if (selected != null && Prompts.Contains(selected))
+            SelectedPrompt = selected;
+        else
+            SelectedIndex = Math.Min(Math.Max(index, 0), Prompts.Count - 1);
+
+        // A prompt that only moved, such as a pinned one, does not take the view along
+        if (SelectedPrompt != selected)
+            SelectionScrollRequested?.Invoke();
+    }
+
+    private void NotifyListState()
+    {
+        OnPropertyChanged(nameof(ResultCount));
+        OnPropertyChanged(nameof(ResultCountText));
         OnPropertyChanged(nameof(ShowEmptyDatabase));
         OnPropertyChanged(nameof(ShowNoResults));
     }
 
+    // ── Search and filters ──────────────────────────────────────────────
+
     partial void OnSearchTextChanged(string value)
     {
-        // CTA cleanup: user started new query
-        if (_pendingNewPromptId.HasValue)
-        {
-            _pendingNewPromptId = null;
-            OnPropertyChanged(nameof(ShowNewPromptBanner));
-        }
-        if (_suppressRequery) return;
-        _ = DebounceSearchAsync(value);
+        PendingNewPromptId = null;
+        Requery(_debounceMs);
     }
 
-    private async Task DebounceSearchAsync(string query)
+    partial void OnIsFilterPinnedChanged(bool value)
+    {
+        if (value) IsFilterRecent = false;
+        Requery();
+    }
+
+    partial void OnIsFilterRecentChanged(bool value)
+    {
+        if (value) IsFilterPinned = false;
+        Requery();
+    }
+
+    partial void OnIsFilterTemplatesChanged(bool value) => Requery();
+
+    partial void OnCurrentSortModeChanged(SortMode value) => Requery();
+
+    private void Requery(int delayMs = 0)
+    {
+        if (!_suppressRequery)
+            _pendingSearch = SearchAsync(delayMs);
+    }
+
+    private async Task SearchAsync(int delayMs)
     {
         _searchCts?.Cancel();
         _searchCts = new CancellationTokenSource();
-        var token = _searchCts.Token;
+        var ct = _searchCts.Token;
 
         try
         {
-            await Task.Delay(_debounceMs, token);
-            await LoadPromptsAsync(query, token);
+            await Task.Delay(delayMs, ct);
         }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
+        catch (OperationCanceledException)
         {
-            _log.Error(ex, "Search failed for query '{Query}'", query);
-            Prompts.Clear();
-            SelectedIndex = -1;
-            SelectedPrompt = null;
+            return;
         }
+        await LoadPromptsAsync(ct: ct);
     }
 
-    public async Task LoadPromptsAsync(string? query = null, CancellationToken ct = default)
+    /// <summary>Enter pressed right after typing has to act on the new results, not on the list from before.</summary>
+    private Task FinishPendingSearchAsync()
     {
-        // Clear any transient load error on successful start
-        if (_transientLoadError != null)
-        {
-            _transientLoadError = null;
-            OnPropertyChanged(nameof(TransientLoadError));
-            OnPropertyChanged(nameof(ShowLoadError));
-        }
-
-        var searchQuery = BuildCurrentQuery();
-        // If explicit query parameter is passed (e.g. from debounce), override text terms
-        if (query != null)
-        {
-            var parsed = SearchQueryParser.Parse(query.Trim());
-            searchQuery = searchQuery with
-            {
-                FreeTextTerms = parsed.FreeTextTerms,
-                IncludeTags = parsed.IncludeTags.Count > 0 ? parsed.IncludeTags : searchQuery.IncludeTags,
-                ExcludeTags = parsed.ExcludeTags.Count > 0 ? parsed.ExcludeTags : searchQuery.ExcludeTags,
-                ExcludeWords = parsed.ExcludeWords.Count > 0 ? parsed.ExcludeWords : searchQuery.ExcludeWords,
-                LangFilter = parsed.LangFilter ?? searchQuery.LangFilter,
-                FolderFilter = parsed.FolderFilter ?? searchQuery.FolderFilter,
-                IsTruncated = parsed.IsTruncated
-            };
-        }
-
-        var compareKey = BuildSelectionCompareKey(searchQuery);
-        var previousId = SelectedPrompt?.Prompt.Id;
-        var queryChanged = compareKey != _lastLoadedQueryFingerprint;
-        _lastLoadedQueryFingerprint = compareKey;
-
-        var searchResult = await _searchService.SearchAsync(searchQuery, ct);
-        _hasMoreResults = searchResult.HasMore;
-        _isTruncated = searchResult.IsTruncated;
-
-        Prompts.Clear();
-        foreach (var p in searchResult.Items)
-            Prompts.Add(new PromptItemViewModel(p));
-
-        // Clear reveal-card on successful load
-        if (RevealedPrompt != null)
-            RevealedPrompt = null;
-
-        // Restore selection by Id if query unchanged, otherwise select first
-        PromptItemViewModel? restored = null;
-        if (!queryChanged && previousId.HasValue)
-            restored = Prompts.FirstOrDefault(p => p.Prompt.Id == previousId.Value);
-
-        if (restored != null)
-        {
-            SelectedIndex = Prompts.IndexOf(restored);
-            SelectedPrompt = restored;
-        }
-        else
-        {
-            SelectedIndex = Prompts.Count > 0 ? 0 : -1;
-            SelectedPrompt = Prompts.Count > 0 ? Prompts[0] : null;
-        }
+        if (!_pendingSearch.IsCompleted)
+            _pendingSearch = SearchAsync(0);
+        return _pendingSearch;
     }
 
-    private static string BuildSelectionCompareKey(SearchQuery q)
-        => string.Join("|",
-            $"t:{string.Join(",", q.FreeTextTerms)}",
-            $"inc:{string.Join(",", q.IncludeTags)}",
-            $"excTag:{string.Join(",", q.ExcludeTags)}",
-            $"excWord:{string.Join(",", q.ExcludeWords)}",
-            $"lang:{q.LangFilter ?? ""}",
-            $"folder:{q.FolderFilter ?? ""}",
-            $"pin:{q.PinnedFilter?.ToString() ?? ""}",
-            $"tmpl:{q.HasTemplate?.ToString() ?? ""}",
-            $"recent:{q.RecentLimit?.ToString() ?? ""}",
-            $"sort:{q.Sort}");
+    public SearchQuery BuildCurrentQuery() => BuildQuery(SearchText);
 
-    [RelayCommand]
-    private void MoveUp()
+    private SearchQuery BuildQuery(string text)
     {
-        if (Prompts.Count == 0) return;
-        SelectedIndex = SelectedIndex <= 0 ? Prompts.Count - 1 : SelectedIndex - 1;
-        SelectedPrompt = Prompts[SelectedIndex];
+        var query = SearchQueryParser.Parse(text);
+
+        if (IsFilterPinned)
+            query = query with { PinnedFilter = true, Sort = SortMode.PinnedFirst };
+        else if (IsFilterRecent)
+            query = query with { RecentLimit = SearchDefaults.MaxResults, Sort = SortMode.Recent };
+        else if (CurrentSortMode != SortMode.Relevance)
+            query = query with { Sort = CurrentSortMode };
+
+        return IsFilterTemplates ? query with { HasTemplate = true } : query;
     }
 
-    [RelayCommand]
-    private void MoveDown()
+    /// <summary>
+    /// Two loads with the same key show the same search, so the list is updated in place.
+    /// Limit is left out on purpose: a longer list is still the same search.
+    /// </summary>
+    private static string BuildQueryKey(SearchQuery q)
     {
-        if (Prompts.Count == 0) return;
-        SelectedIndex = SelectedIndex >= Prompts.Count - 1 ? 0 : SelectedIndex + 1;
-        SelectedPrompt = Prompts[SelectedIndex];
-    }
+        static string Join(IEnumerable<string> values) => string.Join('\u001f', values);
 
-    [RelayCommand]
-    private void Paste()
-    {
-        if (SelectedPrompt != null && !IsPasting)
-            PasteRequested?.Invoke(SelectedPrompt.Prompt);
-    }
-
-    [RelayCommand]
-    private void PasteAsText()
-    {
-        if (SelectedPrompt != null && !IsPasting)
-            PasteAsTextRequested?.Invoke(SelectedPrompt.Prompt);
-    }
-
-    [RelayCommand]
-    private void OpenEditor()
-    {
-        if (SelectedPrompt != null)
-            EditRequested?.Invoke(SelectedPrompt.Prompt);
-    }
-
-    [RelayCommand]
-    private void Create()
-    {
-        CreateRequested?.Invoke();
+        return string.Join('\u001e',
+            Join(q.FreeTextTerms),
+            Join(q.ExactTerms),
+            Join(q.IncludeTags),
+            Join(q.ExcludeTags),
+            Join(q.ExcludeWords),
+            q.LangFilter,
+            q.FolderFilter,
+            q.PinnedFilter,
+            q.HasTemplate,
+            q.RecentLimit,
+            q.Sort);
     }
 
     [RelayCommand]
     private void ClearSearch()
     {
         SearchText = string.Empty;
+        SearchFocusRequested?.Invoke();
     }
 
     [RelayCommand]
-    private async Task RetryLoad()
+    private void ClearFilters()
     {
-        try
-        {
-            await RefreshTotalCountAsync();
-            await LoadPromptsAsync();
-        }
-        catch (Exception ex)
-        {
-            _log.Error(ex, "RetryLoad failed");
-            SetTransientLoadError("Retry failed. Check database file/permissions and try again.");
-        }
+        ResetFilters();
+        Requery();
+        SearchFocusRequested?.Invoke();
     }
 
-    [RelayCommand]
-    private void DismissError()
+    private void ResetFilters()
     {
-        _transientLoadError = null;
-        OnPropertyChanged(nameof(TransientLoadError));
-        OnPropertyChanged(nameof(ShowLoadError));
-    }
-
-    [RelayCommand]
-    private void RequestUpdate() => UpdateRequested?.Invoke();
-
-    [RelayCommand]
-    private void CreateWithTitle()
-    {
-        var parsed = SearchQueryParser.Parse(SearchText);
-        var title = string.Join(" ", parsed.FreeTextTerms).Trim();
-        var tag = parsed.IncludeTags.Count > 0 ? parsed.IncludeTags[0] : null;
-        var lang = parsed.LangFilter;
-        CreateWithTitleRequested?.Invoke(title, tag, lang);
-    }
-
-    [RelayCommand]
-    private void HandleEscape()
-    {
-        if (Mode == PaletteMode.QuickAdd)
-        {
-            QuickAdd?.Cancel();
-            Mode = PaletteMode.List;
-            return;
-        }
-        if (!string.IsNullOrEmpty(SearchText))
-            SearchText = string.Empty;
-        else
-            CloseRequested?.Invoke();
-    }
-
-    [RelayCommand]
-    private void CopyPrompt()
-    {
-        if (SelectedPrompt != null)
-            CopyRequested?.Invoke(SelectedPrompt.Prompt);
-    }
-
-    [RelayCommand]
-    private void TogglePin(PromptItemViewModel? item)
-    {
-        if (item != null)
-            PinToggleRequested?.Invoke(item.Prompt);
-    }
-
-    [RelayCommand]
-    private void DeletePrompt(PromptItemViewModel? item)
-    {
-        if (item != null)
-            DeleteRequested?.Invoke(item.Prompt);
-    }
-
-    public void RaiseEditRequested(Prompt prompt) => EditRequested?.Invoke(prompt);
-    public void RaiseCopyRequested(Prompt prompt) => CopyRequested?.Invoke(prompt);
-
-    // ── P1.6: Chip mutual exclusion ─────────────────────────────────────
-
-    partial void OnIsFilterPinnedChanged(bool value)
-    {
-        if (_suppressRequery) return;
-        _suppressRequery = true;
-        try
-        {
-            if (value) IsFilterRecent = false;
-        }
-        finally { _suppressRequery = false; }
-        _ = RequeryAsync();
-    }
-
-    partial void OnIsFilterRecentChanged(bool value)
-    {
-        if (_suppressRequery) return;
-        _suppressRequery = true;
-        try
-        {
-            if (value) IsFilterPinned = false;
-        }
-        finally { _suppressRequery = false; }
-        _ = RequeryAsync();
-    }
-
-    partial void OnIsFilterTemplatesChanged(bool value)
-    {
-        if (_suppressRequery) return;
-        _ = RequeryAsync();
-    }
-
-    partial void OnCurrentSortModeChanged(SortMode value)
-    {
-        if (_suppressRequery) return;
-        _ = RequeryAsync();
-    }
-
-    private async Task RequeryAsync()
-    {
-        _searchCts?.Cancel();
-        _searchCts = new CancellationTokenSource();
-        var ct = _searchCts.Token;
-        try { await LoadPromptsAsync(ct: ct); }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            _log.Error(ex, "RequeryAsync failed");
-        }
-    }
-
-    // ── P2.5: Post-creation navigation ──────────────────────────────────
-
-    private CancellationTokenSource? _focusCts;
-
-    private void OnPromptCreated(long id)
-    {
-        Mode = PaletteMode.List;
-        _ = FocusOnNewPromptAsync(id);
-    }
-
-    private async Task FocusOnNewPromptAsync(long id)
-    {
-        _focusCts?.Cancel();
-        _focusCts = new CancellationTokenSource();
-        var ct = _focusCts.Token;
-
-        try
-        {
-            await RefreshTotalCountAsync(ct);
-            await LoadPromptsAsync(ct: ct);
-            ct.ThrowIfCancellationRequested();
-
-            var target = Prompts.FirstOrDefault(p => p.Prompt.Id == id);
-            if (target != null)
-            {
-                SelectedIndex = Prompts.IndexOf(target);
-                SelectedPrompt = target;
-                return;
-            }
-
-            _pendingNewPromptId = id;
-            OnPropertyChanged(nameof(ShowNewPromptBanner));
-            SelectedIndex = Prompts.Count > 0 ? 0 : -1;
-            SelectedPrompt = Prompts.Count > 0 ? Prompts[0] : null;
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            _log.Error(ex, "FocusOnNewPrompt failed for id={Id}", id);
-        }
-    }
-
-    [RelayCommand]
-    private async Task RevealNewPrompt()
-    {
-        if (_pendingNewPromptId is not { } id) return;
-        _pendingNewPromptId = null;
-        OnPropertyChanged(nameof(ShowNewPromptBanner));
-
         _suppressRequery = true;
         try
         {
@@ -513,68 +470,239 @@ public partial class PaletteViewModel : ObservableObject
             IsFilterTemplates = false;
             CurrentSortMode = SortMode.Relevance;
         }
-        finally { _suppressRequery = false; }
-
-        await LoadPromptsAsync();
-        var target = Prompts.FirstOrDefault(p => p.Prompt.Id == id);
-        if (target != null)
+        finally
         {
-            SelectedIndex = Prompts.IndexOf(target);
-            SelectedPrompt = target;
-            return;
+            _suppressRequery = false;
         }
+    }
 
-        var created = await _repository.GetByIdAsync(id);
-        if (created != null)
+    [RelayCommand]
+    private void FilterByTag(string? tag)
+    {
+        if (string.IsNullOrEmpty(tag)) return;
+
+        if (!SearchQueryParser.Parse(SearchText).IncludeTags.Contains(tag))
+            SearchText = $"{SearchText} {SearchQueryParser.ToTagToken(tag)}".Trim();
+        SearchFocusRequested?.Invoke();
+    }
+
+    // ── Selection ───────────────────────────────────────────────────────
+
+    [RelayCommand]
+    private async Task MoveDown()
+    {
+        if (_hasMoreResults && SelectedIndex == Prompts.Count - 1)
         {
-            RevealedPrompt = new PromptItemViewModel(created);
-            SelectedIndex = -1;
-            SelectedPrompt = RevealedPrompt;
-            return;
+            // Key repeat while the next page is on its way must not wrap to the top
+            if (_isLoadingMore) return;
+            await LoadMoreAsync();
         }
+        if (Prompts.Count > 0)
+            Select((SelectedIndex + 1) % Prompts.Count);
+    }
 
-        _log.Warning("RevealNewPrompt: id={Id} no longer exists", id);
-        SelectedIndex = Prompts.Count > 0 ? 0 : -1;
-        SelectedPrompt = Prompts.Count > 0 ? Prompts[0] : null;
+    [RelayCommand]
+    private void MoveUp()
+    {
+        if (Prompts.Count > 0)
+            Select(SelectedIndex <= 0 ? Prompts.Count - 1 : SelectedIndex - 1);
+    }
+
+    /// <summary>Moves the selection by several cards, stopping at the ends of the list.</summary>
+    public void MoveBy(int delta)
+    {
+        if (Prompts.Count > 0)
+            Select(Math.Clamp(SelectedIndex + delta, 0, Prompts.Count - 1));
+    }
+
+    private void Select(int index)
+    {
+        SelectedIndex = index;
+        SelectionScrollRequested?.Invoke();
+    }
+
+    private bool TrySelect(long id)
+    {
+        if (Prompts.FirstOrDefault(p => p.Prompt.Id == id) is not { } item) return false;
+
+        Select(Prompts.IndexOf(item));
+        return true;
+    }
+
+    [RelayCommand]
+    private void ToggleExpanded(PromptItemViewModel? item)
+    {
+        item ??= SelectedPrompt;
+        if (item is not { IsLongBody: true }) return;
+
+        item.IsExpanded = !item.IsExpanded;
+        SelectedPrompt = item;
+        SelectionScrollRequested?.Invoke();
+    }
+
+    [RelayCommand]
+    private async Task RevealNewPrompt()
+    {
+        if (PendingNewPromptId is not { } id) return;
+        PendingNewPromptId = null;
+
+        ResetFilters();
+        // Far enough to reach the prompt even behind several pages of pinned ones
+        await LoadAsync(SearchText, Math.Max(_totalCount, SearchDefaults.MaxResults), CancellationToken.None);
+        TrySelect(id);
+    }
+
+    // ── Actions on a prompt: the given card, or the selected one ────────
+
+    [RelayCommand]
+    private Task Paste() => IsPasting ? Task.CompletedTask : RaiseAsync(PasteRequested, null);
+
+    [RelayCommand]
+    private Task PasteAsText() => IsPasting ? Task.CompletedTask : RaiseAsync(PasteAsTextRequested, null);
+
+    [RelayCommand]
+    private Task CopyPrompt(PromptItemViewModel? item) => RaiseAsync(CopyRequested, item);
+
+    [RelayCommand]
+    private Task CopyRaw(PromptItemViewModel? item) => RaiseAsync(CopyRawRequested, item);
+
+    /// <summary>Copies a part of a prompt that the user selected in the card.</summary>
+    public void CopyText(string text) => CopyTextRequested?.Invoke(text);
+
+    [RelayCommand]
+    private Task OpenEditor(PromptItemViewModel? item) => RaiseAsync(EditRequested, item);
+
+    [RelayCommand]
+    private Task DuplicatePrompt(PromptItemViewModel? item) => RaiseAsync(DuplicateRequested, item);
+
+    [RelayCommand]
+    private Task TogglePin(PromptItemViewModel? item) => RaiseAsync(PinToggleRequested, item);
+
+    [RelayCommand]
+    private Task DeletePrompt(PromptItemViewModel? item) => RaiseAsync(DeleteRequested, item);
+
+    private async Task RaiseAsync(Action<Prompt>? request, PromptItemViewModel? item)
+    {
+        if (item == null)
+        {
+            await FinishPendingSearchAsync();
+            item = SelectedPrompt;
+        }
+        if (item != null)
+            request?.Invoke(item.Prompt);
+    }
+
+    // ── Other commands ──────────────────────────────────────────────────
+
+    [RelayCommand]
+    private void Create() => CreateRequested?.Invoke();
+
+    [RelayCommand]
+    private void CreateWithTitle()
+    {
+        var (title, tag, lang) = ParsePrefill();
+        CreateWithTitleRequested?.Invoke(title, tag, lang);
     }
 
     [RelayCommand]
     private void EnterQuickAdd()
     {
         if (QuickAdd == null) return;
-        var parsed = SearchQueryParser.Parse(SearchText);
-        var title = string.Join(" ", parsed.FreeTextTerms).Trim();
-        var tag = parsed.IncludeTags.Count > 0 ? parsed.IncludeTags[0] : null;
-        var lang = parsed.LangFilter;
+
+        var (title, tag, lang) = ParsePrefill();
         QuickAdd.Show(title, tag, lang);
         Mode = PaletteMode.QuickAdd;
     }
 
-    // ── P1: BuildCurrentQuery ───────────────────────────────────────────
-
-    public SearchQuery BuildCurrentQuery()
+    /// <summary>What a new prompt takes over from the search text.</summary>
+    private (string Title, string? Tag, string? Lang) ParsePrefill()
     {
         var parsed = SearchQueryParser.Parse(SearchText);
-
-        var pinned = IsFilterPinned;
-        var recent = IsFilterRecent;
-        if (pinned && recent)
-        {
-            _log.Warning("Invalid chip state detected (Pinned+Recent=true); forcing Recent=false");
-            recent = false;
-        }
-
-        if (pinned)
-            parsed = parsed with { PinnedFilter = true, RecentLimit = null, Sort = SortMode.PinnedFirst };
-        else if (recent)
-            parsed = parsed with { PinnedFilter = null, RecentLimit = SearchDefaults.MaxResults, Sort = SortMode.Recent };
-
-        if (IsFilterTemplates)
-            parsed = parsed with { HasTemplate = true };
-
-        if (!pinned && !recent && CurrentSortMode != SortMode.Relevance)
-            parsed = parsed with { Sort = CurrentSortMode };
-
-        return parsed;
+        return (string.Join(" ", parsed.FreeTextTerms).Trim(), parsed.IncludeTags.FirstOrDefault(), parsed.LangFilter);
     }
+
+    private async Task OpenExistingAsync(long id)
+    {
+        try
+        {
+            if (await _repository.GetByIdAsync(id) is { } prompt)
+                EditRequested?.Invoke(prompt);
+            else
+                ShowToast("This prompt no longer exists", isError: true);
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "Opening prompt {Id} failed", id);
+            ShowToast("Couldn't open the prompt", isError: true);
+        }
+    }
+
+    [RelayCommand]
+    private void OpenSettings() => SettingsRequested?.Invoke();
+
+    [RelayCommand]
+    private void RequestUpdate() => UpdateRequested?.Invoke();
+
+    [RelayCommand]
+    private void DismissError() => TransientLoadError = null;
+
+    [RelayCommand]
+    private void HandleEscape()
+    {
+        if (Mode == PaletteMode.QuickAdd)
+            QuickAdd?.CancelCommand.Execute(null); // comes back through Cancelled
+        else if (SearchText.Length > 0)
+            SearchText = string.Empty;
+        else
+            CloseRequested?.Invoke();
+    }
+
+    // ── Toast ───────────────────────────────────────────────────────────
+
+    /// <summary>Confirms a copy: a toast, and a check mark on the card if a whole prompt was copied.</summary>
+    public void ShowCopied(long? id, string text = "Copied to clipboard")
+    {
+        ShowToast(text);
+        if (Prompts.FirstOrDefault(p => p.Prompt.Id == id) is { } item)
+            _ = item.FlashCopiedAsync();
+    }
+
+    /// <summary>Shows a short message over the list.</summary>
+    public void ShowToast(string text, bool isError = false)
+    {
+        ToastIsError = isError;
+        ToastOffersUndo = false;
+        ToastText = text;
+        _ = HideToastLaterAsync(++_toastGeneration, isError ? 5000 : 2500);
+    }
+
+    /// <summary>The last deleted prompt can be restored until the app exits, also after the toast is gone.</summary>
+    public bool CanUndoDelete => _lastDeleted != null;
+
+    public void ShowDeleted(Prompt prompt)
+    {
+        _lastDeleted = prompt;
+        ShowToast($"Deleted \"{Prompt.TitleFromBody(prompt.Title)}\"");
+        ToastOffersUndo = true;
+        _ = HideToastLaterAsync(++_toastGeneration, 8000);
+    }
+
+    [RelayCommand]
+    private void UndoDelete()
+    {
+        if (_lastDeleted is not { } prompt) return;
+
+        _lastDeleted = null; // a second Ctrl+Z must not restore it twice
+        HideToast();
+        UndoDeleteRequested?.Invoke(prompt);
+    }
+
+    private async Task HideToastLaterAsync(int generation, int delayMs)
+    {
+        await Task.Delay(delayMs);
+        if (generation == _toastGeneration)
+            HideToast();
+    }
+
+    private void HideToast() => ToastText = null;
 }

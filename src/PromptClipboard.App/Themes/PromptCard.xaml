@@ -1,0 +1,172 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:PromptClipboard.App">
+    <!-- A prompt card in the palette list. The visual tests render these same two resources. -->
+    <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="/PromptClipboard.App;component/Themes/DarkTheme.xaml"/>
+    </ResourceDictionary.MergedDictionaries>
+
+    <!-- Nothing in a card but the expanded text takes focus: after a click the user can go on typing in the search box -->
+    <Style x:Key="PromptCardContainer" TargetType="ListBoxItem">
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="Margin" Value="0,0,10,8"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="AutomationProperties.Name" Value="{Binding Prompt.Title}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ListBoxItem">
+                    <Border x:Name="Card" Background="{StaticResource CardBrush}" CornerRadius="8" Padding="12,8,8,10"
+                            BorderThickness="1" BorderBrush="Transparent">
+                        <ContentPresenter/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Card" Property="Background" Value="{StaticResource CardHoverBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Card" Property="Background" Value="{StaticResource CardSelectedBrush}"/>
+                            <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="CardButton" TargetType="Button" BasedOn="{StaticResource IconButton}">
+        <Setter Property="Padding" Value="6"/>
+        <Setter Property="Focusable" Value="False"/>
+    </Style>
+
+    <Style x:Key="TagButton" TargetType="Button">
+        <Setter Property="Foreground" Value="{StaticResource TextDimBrush}"/>
+        <Setter Property="FontSize" Value="11"/>
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Margin" Value="0,0,4,2"/>
+        <Setter Property="ContentStringFormat" Value="#{0}"/>
+        <Setter Property="ToolTip" Value="Show prompts with this tag"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border Background="{StaticResource TagBrush}" CornerRadius="4" Padding="6,2">
+                        <ContentPresenter/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <DataTemplate x:Key="CollapsedBody">
+        <TextBlock x:Name="BodyPreview" Text="{Binding PreviewText}" Foreground="{StaticResource TextDimBrush}" FontSize="12"
+                   MaxHeight="50" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"/>
+    </DataTemplate>
+
+    <!-- The whole text: it can be selected and copied in parts -->
+    <DataTemplate x:Key="ExpandedBody">
+        <TextBox x:Name="BodyText" Text="{Binding PreviewText, Mode=OneWay}" IsReadOnly="True" IsTabStop="False"
+                 Style="{StaticResource DarkTextBox}" Background="Transparent" BorderThickness="0" Padding="0" Margin="-2,0"
+                 FontSize="12" TextWrapping="Wrap" ContextMenu="{x:Null}" AutomationProperties.Name="Prompt text"/>
+    </DataTemplate>
+
+    <DataTemplate x:Key="PromptCardTemplate">
+        <StackPanel>
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                    <Button Command="{Binding DataContext.TogglePinCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                            CommandParameter="{Binding}">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource CardButton}">
+                                <Setter Property="Content" Value="&#xE718;"/>
+                                <Setter Property="ToolTip" Value="Pin to the top (Ctrl+P)"/>
+                                <Setter Property="AutomationProperties.Name" Value="Pin"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Prompt.IsPinned}" Value="True">
+                                        <Setter Property="Content" Value="&#xE840;"/>
+                                        <Setter Property="Foreground" Value="{StaticResource PinBrush}"/>
+                                        <Setter Property="ToolTip" Value="Unpin (Ctrl+P)"/>
+                                        <Setter Property="AutomationProperties.Name" Value="Unpin"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                    <Button Command="{Binding DataContext.CopyPromptCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                            CommandParameter="{Binding}" ToolTip="Copy (Ctrl+C)" AutomationProperties.Name="Copy">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource CardButton}">
+                                <Setter Property="Content" Value="&#xE8C8;"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsCopied}" Value="True">
+                                        <Setter Property="Content" Value="&#xE73E;"/>
+                                        <Setter Property="Foreground" Value="{StaticResource SuccessTextBrush}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                    <Button Content="&#xE70F;" Style="{StaticResource CardButton}"
+                            Command="{Binding DataContext.OpenEditorCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                            CommandParameter="{Binding}" ToolTip="Edit (Ctrl+E)" AutomationProperties.Name="Edit"/>
+                    <Button Content="&#xE74D;" Style="{StaticResource CardButton}"
+                            Command="{Binding DataContext.DeletePromptCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                            CommandParameter="{Binding}" ToolTip="Delete (Del)" AutomationProperties.Name="Delete"/>
+                </StackPanel>
+
+                <!-- A long title is cut before the badge, not behind the buttons -->
+                <DockPanel HorizontalAlignment="Left" VerticalAlignment="Center">
+                    <Border x:Name="TemplateBadge" DockPanel.Dock="Right" Visibility="Collapsed" VerticalAlignment="Center"
+                            Background="{StaticResource AccentBrush}" CornerRadius="4" Padding="6,2" Margin="8,0,0,0">
+                        <TextBlock Text="Template" Foreground="White" FontSize="10"/>
+                    </Border>
+                    <TextBlock Text="{Binding Prompt.Title}" Foreground="{StaticResource TextBrush}" FontWeight="SemiBold"
+                               FontSize="14" TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
+            </DockPanel>
+
+            <ContentControl x:Name="Body" Content="{Binding}" ContentTemplate="{StaticResource CollapsedBody}"
+                            Focusable="False" Margin="0,4,4,0"/>
+
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="8,6,4,0"
+                            Visibility="{Binding IsLongBody, Converter={x:Static local:Converters.BoolToVisibilityConverter}}">
+                    <TextBlock Text="{Binding MetaLabel}" Foreground="{StaticResource TextDimBrush}" FontSize="11" Opacity="0.7"
+                               Margin="0,0,10,0"/>
+                    <Button x:Name="ToggleButton" Content="{Binding ToggleLabel}" Style="{StaticResource LinkButton}"
+                            FontSize="11" Focusable="False" ToolTip="Ctrl+Space"
+                            Command="{Binding DataContext.ToggleExpandedCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                            CommandParameter="{Binding}"/>
+                </StackPanel>
+                <ItemsControl ItemsSource="{Binding Prompt.TagsJson, Converter={x:Static local:Converters.JsonToTagListConverter}}"
+                              Visibility="{Binding Prompt.TagsJson, Converter={x:Static local:Converters.TagsNotEmptyConverter}}"
+                              Focusable="False" Margin="0,6,0,0">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Button Content="{Binding}" Style="{StaticResource TagButton}"
+                                    Command="{Binding DataContext.FilterByTagCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                    CommandParameter="{Binding}"/>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </DockPanel>
+        </StackPanel>
+        <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding Prompt.Body, Converter={x:Static local:Converters.HasTemplateConverter}}" Value="True">
+                <Setter TargetName="TemplateBadge" Property="Visibility" Value="Visible"/>
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsExpanded}" Value="True">
+                <Setter TargetName="Body" Property="ContentTemplate" Value="{StaticResource ExpandedBody}"/>
+            </DataTrigger>
+        </DataTemplate.Triggers>
+    </DataTemplate>
+</ResourceDictionary>

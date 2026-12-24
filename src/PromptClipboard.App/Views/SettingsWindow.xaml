@@ -1,0 +1,46 @@
+<Window x:Class="PromptClipboard.App.Views.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:PromptClipboard.App"
+        Title="Settings"
+        Width="460" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen" ShowInTaskbar="False" Topmost="True"
+        Background="#1a1b2e">
+    <Window.Resources>
+        <ResourceDictionary Source="/PromptClipboard.App;component/Themes/DarkTheme.xaml"/>
+    </Window.Resources>
+    <StackPanel Margin="20">
+        <TextBlock Text="Hotkey that opens the palette" Style="{StaticResource FieldLabel}"/>
+        <TextBox x:Name="HotkeyBox" Text="{Binding Hotkey, Mode=OneWay}" IsReadOnly="True" Style="{StaticResource DarkTextBox}"
+                 FontSize="14" PreviewKeyDown="HotkeyBox_PreviewKeyDown" ContextMenu="{x:Null}"
+                 AutomationProperties.AutomationId="HotkeyBox" AutomationProperties.Name="Hotkey"/>
+        <TextBlock Text="Click the field and press the new combination" Style="{StaticResource FieldLabel}" Margin="0,4,0,0" FontSize="11"/>
+
+        <CheckBox Content="Start with Windows" IsChecked="{Binding StartWithWindows}" Style="{StaticResource DarkCheckBox}"
+                  Margin="0,20,0,0"/>
+
+        <TextBlock Text="Prompts" Style="{StaticResource FieldLabel}" Margin="0,20,0,6"/>
+        <StackPanel Orientation="Horizontal">
+            <Button Content="Export..." Click="ExportButton_Click" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"/>
+            <Button Content="Import..." Click="ImportButton_Click" Style="{StaticResource SecondaryButton}"/>
+        </StackPanel>
+
+        <!-- Keeps its place when empty, so the window does not jump -->
+        <TextBlock Text="{Binding StatusText}" FontSize="12" TextWrapping="Wrap" MinHeight="32" Margin="0,16,0,0"
+                   AutomationProperties.AutomationId="SettingsStatus">
+            <TextBlock.Style>
+                <Style TargetType="TextBlock">
+                    <Setter Property="Foreground" Value="{StaticResource SuccessTextBrush}"/>
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding StatusIsError}" Value="True">
+                            <Setter Property="Foreground" Value="{StaticResource DangerTextBrush}"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </TextBlock.Style>
+        </TextBlock>
+
+        <Button Content="Close (Esc)" IsCancel="True" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Right"
+                Margin="0,8,0,0" AutomationProperties.Name="Close"/>
+    </StackPanel>
+</Window>

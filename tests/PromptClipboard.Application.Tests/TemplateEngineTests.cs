@@ -85,4 +85,23 @@ public class TemplateEngineTests
     {
         Assert.False(_engine.HasVariables("Hello world"));
     }
+
+    [Fact]
+    public void ExtractUserVariables_SkipsComputedOnes()
+    {
+        const string body = "{{date}} {{Time}} {{clipboard}} {{ topic }}";
+        var engine = new TemplateEngine();
+
+        Assert.Equal(["topic"], engine.ExtractUserVariables(body, hasClipboardText: true).Select(v => v.Name));
+        Assert.Equal(["clipboard", "topic"], engine.ExtractUserVariables(body, hasClipboardText: false).Select(v => v.Name));
+    }
+
+    [Fact]
+    public void Resolve_EmptyValueGiven_InsertsItInsteadOfDefault()
+    {
+        var result = new TemplateEngine().Resolve("[{{tone|default=polite}}] [{{lang|default=en}}] [{{x}}]",
+            new Dictionary<string, string> { ["TONE"] = "" });
+
+        Assert.Equal("[] [en] [{{x}}]", result);
+    }
 }

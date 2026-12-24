@@ -11,6 +11,10 @@ public class AppSettings
     public int RestoreDelayMs { get; set; } = 150;
     public DateTime? LastUpdateCheckUtc { get; set; }
 
+    // Palette size chosen by the user; 0 = default
+    public double PaletteWidth { get; set; }
+    public double PaletteHeight { get; set; }
+
     // Seed metadata
     public int SeedVersion { get; set; }
     public List<string> SeedAppliedKeys { get; set; } = [];

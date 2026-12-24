@@ -1,10 +1,13 @@
 namespace PromptClipboard.Application.UseCases;
 
+using PromptClipboard.Application.Models;
 using PromptClipboard.Domain.Interfaces;
 using Serilog;
 
 public sealed class PastePromptUseCase
 {
+    private const string ClipboardInUse = "Clipboard is in use by another app";
+
     private readonly IPromptRepository _repository;
     private readonly IClipboardService _clipboardService;
     private readonly IInputSimulator _inputSimulator;
@@ -13,7 +16,7 @@ public sealed class PastePromptUseCase
     private readonly ILogger _log;
     private readonly SemaphoreSlim _pasteGate = new(1, 1);
 
-    public event Action<string>? PasteFailed;
+    public event Action<PasteFailure>? PasteFailed;
     public event Action? PasteSucceeded;
 
     // Configurable delays
@@ -47,56 +50,57 @@ public sealed class PastePromptUseCase
 
             if (savedHwnd == IntPtr.Zero)
             {
-                AbortPaste("No target window");
+                await AbortPasteAsync(resolvedText, "No target window");
                 return;
             }
             if (!isWindow(savedHwnd))
             {
-                AbortPaste("Target window closed");
+                await AbortPasteAsync(resolvedText, "Target window closed");
                 return;
             }
 
             var targetIL = getIntegrityLevel(savedHwnd);
             if (targetIL == null)
             {
-                AbortPaste("Failed to check target window privileges");
+                await AbortPasteAsync(resolvedText, "Failed to check target window privileges");
                 return;
             }
             if (targetIL > currentProcessIL)
             {
-                AbortPaste("Target window runs with elevated privileges");
+                await AbortPasteAsync(resolvedText, "Target window runs with elevated privileges");
                 return;
             }
 
             if (!_focusRestoreService.RestoreFocus(savedHwnd))
             {
-                AbortPaste("Failed to restore focus");
+                await AbortPasteAsync(resolvedText, "Failed to restore focus");
                 return;
             }
 
             // Give the target window time to settle after receiving focus
             await Task.Delay(FocusSettleDelayMs);
 
-            // Simple flow like Windows clipboard (Win+V):
-            // 1. Set text on clipboard
-            // 2. Send Ctrl+V
-            // No save/restore — just overwrite clipboard
-            var operationId = Guid.NewGuid();
-            _clipboardService.SetTextWithMarker(resolvedText, operationId);
-            _log.Debug("Clipboard text set, waiting {Delay}ms before Ctrl+V", PrePasteDelayMs);
+            // Simple flow like Windows clipboard (Win+V): set the text, send Ctrl+V, no save/restore.
+            // Only now, close to Ctrl+V: about 200 ms after a change the clipboard history of Windows
+            // opens the clipboard, and a window that pastes at that moment gets nothing.
+            if (!await TrySetClipboardAsync(resolvedText))
+            {
+                RaisePasteFailed(ClipboardInUse, textOnClipboard: false);
+                return;
+            }
 
             await Task.Delay(PrePasteDelayMs);
 
             if (getForegroundWindow() != savedHwnd)
             {
-                AbortPaste("Focus lost before paste");
+                RaisePasteFailed("Focus lost before paste", textOnClipboard: true);
                 return;
             }
 
             var sent = _inputSimulator.SimulateCtrlV();
             if (sent != 4)
             {
-                AbortPaste($"SendInput sent {sent}/4 events");
+                RaisePasteFailed($"SendInput sent {sent}/4 events", textOnClipboard: true);
                 return;
             }
 
@@ -112,9 +116,27 @@ public sealed class PastePromptUseCase
         }
     }
 
-    private void AbortPaste(string reason)
+    /// <summary>Leaves the text on the clipboard, so that the user can still paste it by hand.</summary>
+    private async Task AbortPasteAsync(string text, string reason)
+        => RaisePasteFailed(reason, await TrySetClipboardAsync(text));
+
+    private async Task<bool> TrySetClipboardAsync(string text)
+    {
+        try
+        {
+            await _clipboardService.SetTextWithMarkerAsync(text, Guid.NewGuid());
+            return true;
+        }
+        catch (InvalidOperationException ex)
+        {
+            _log.Warning(ex, "Clipboard is locked");
+            return false;
+        }
+    }
+
+    private void RaisePasteFailed(string reason, bool textOnClipboard)
     {
         _log.Warning("Paste aborted: {Reason}", reason);
-        PasteFailed?.Invoke(reason);
+        PasteFailed?.Invoke(new PasteFailure(reason, textOnClipboard));
     }
 }

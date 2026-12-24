@@ -9,6 +9,10 @@ internal class FakePromptRepository : IPromptRepository, IAdvancedSearchReposito
 {
     public List<Prompt> Prompts { get; set; } = [];
     public bool ThrowOnSearch { get; set; }
+    public bool ThrowOnWrite { get; set; }
+
+    /// <summary>Makes the next search wait, to let a later one overtake it.</summary>
+    public Task? NextSearchDelay { get; set; }
 
     public Task<List<Prompt>> SearchAsync(string query, string? tagFilter = null, string? langFilter = null, CancellationToken ct = default)
     {
@@ -17,7 +21,10 @@ internal class FakePromptRepository : IPromptRepository, IAdvancedSearchReposito
         var results = Prompts.Where(p => string.IsNullOrEmpty(query) || p.Title.Contains(query, StringComparison.OrdinalIgnoreCase) || p.Body.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
         if (!string.IsNullOrEmpty(tagFilter))
             results = results.Where(p => p.TagsText.Contains(tagFilter, StringComparison.OrdinalIgnoreCase)).ToList();
-        return Task.FromResult(results.Take(SearchDefaults.MaxResults + 1).ToList());
+        return Task.FromResult(results
+            .OrderByDescending(p => p.IsPinned).ThenByDescending(p => p.LastUsedAt ?? p.CreatedAt).ThenByDescending(p => p.UseCount)
+            .Take(SearchDefaults.MaxResults + 1)
+            .ToList());
     }
 
     public Task<List<Prompt>> GetPinnedAsync(CancellationToken ct = default)
@@ -55,12 +62,14 @@ internal class FakePromptRepository : IPromptRepository, IAdvancedSearchReposito
 
     public Task<long> CreateAsync(Prompt prompt, CancellationToken ct = default)
     {
+        if (ThrowOnWrite) throw new InvalidOperationException("Simulated error");
         prompt.Id = Prompts.Count + 1;
         Prompts.Add(prompt);
         return Task.FromResult(prompt.Id);
     }
 
-    public Task UpdateAsync(Prompt prompt, CancellationToken ct = default) => Task.CompletedTask;
+    public Task UpdateAsync(Prompt prompt, CancellationToken ct = default)
+        => ThrowOnWrite ? throw new InvalidOperationException("Simulated error") : Task.CompletedTask;
     public Task DeleteAsync(long id, CancellationToken ct = default)
     {
         Prompts.RemoveAll(p => p.Id == id);
@@ -82,8 +91,13 @@ internal class FakePromptRepository : IPromptRepository, IAdvancedSearchReposito
         return Task.FromResult(Prompts.Take(limit).ToList());
     }
 
-    public Task<List<Prompt>> SearchAsync(SearchQuery query, CancellationToken ct = default)
+    public async Task<List<Prompt>> SearchAsync(SearchQuery query, CancellationToken ct = default)
     {
+        if (NextSearchDelay is { } delay)
+        {
+            NextSearchDelay = null;
+            await delay;
+        }
         ct.ThrowIfCancellationRequested();
         if (ThrowOnSearch) throw new InvalidOperationException("Simulated error");
 
@@ -125,7 +139,7 @@ internal class FakePromptRepository : IPromptRepository, IAdvancedSearchReposito
 
         // Folder filter
         if (!string.IsNullOrWhiteSpace(query.FolderFilter))
-            results = results.Where(p => p.Folder == query.FolderFilter);
+            results = results.Where(p => p.Folder.Equals(query.FolderFilter, StringComparison.OrdinalIgnoreCase));
 
         // Lang filter
         if (!string.IsNullOrWhiteSpace(query.LangFilter))
@@ -137,7 +151,7 @@ internal class FakePromptRepository : IPromptRepository, IAdvancedSearchReposito
 
         // Template filter
         if (query.HasTemplate == true)
-            results = results.Where(p => p.Body.Contains("{{"));
+            results = results.Where(p => p.HasTemplateVariables());
 
         // Recent filter
         if (query.RecentLimit.HasValue)
@@ -153,7 +167,7 @@ internal class FakePromptRepository : IPromptRepository, IAdvancedSearchReposito
         };
 
         // Limit
-        var limit = query.RecentLimit ?? (SearchDefaults.MaxResults + 1);
-        return Task.FromResult(results.Take(limit).ToList());
+        var limit = query.RecentLimit ?? (query.Limit + 1);
+        return results.Take(limit).ToList();
     }
 }

@@ -32,7 +32,7 @@ internal static partial class NativeMethods
     [LibraryImport("user32.dll")]
     public static partial uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
-    [LibraryImport("user32.dll")]
+    [LibraryImport("kernel32.dll")]
     public static partial uint GetCurrentThreadId();
 
     [LibraryImport("user32.dll")]
@@ -64,6 +64,9 @@ internal static partial class NativeMethods
 
     [LibraryImport("shcore.dll")]
     public static partial int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    [LibraryImport("dwmapi.dll")]
+    public static partial int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
     // --- Input ---
     [LibraryImport("user32.dll", SetLastError = true)]
@@ -104,6 +107,9 @@ internal static partial class NativeMethods
     [LibraryImport("user32.dll", SetLastError = true)]
     public static partial IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
 
+    [LibraryImport("user32.dll", SetLastError = true)]
+    public static partial IntPtr GetClipboardData(uint uFormat);
+
     [LibraryImport("kernel32.dll", SetLastError = true)]
     public static partial IntPtr GlobalAlloc(uint uFlags, nuint dwBytes);
 
@@ -133,6 +139,7 @@ internal static partial class NativeMethods
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
     public const uint MONITOR_DEFAULTTONEAREST = 2;
+    public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     public const uint TOKEN_QUERY = 0x0008;
     public const int TokenIntegrityLevel = 25;

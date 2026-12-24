@@ -81,9 +81,9 @@ public sealed class ImportExportUseCaseTests
         }
         """;
 
-        var count = await _sut.ImportAsync(json);
+        var result = await _sut.ImportAsync(json);
 
-        Assert.Equal(2, count);
+        Assert.Equal(new ImportResult(2, 0), result);
         Assert.Equal(2, _repo.Prompts.Count);
         Assert.Equal("Imported 1", _repo.Prompts[0].Title);
         Assert.Equal("Imported 2", _repo.Prompts[1].Title);
@@ -101,9 +101,9 @@ public sealed class ImportExportUseCaseTests
         }
         """;
 
-        var count = await _sut.ImportAsync(json);
+        var result = await _sut.ImportAsync(json);
 
-        Assert.Equal(0, count);
+        Assert.Equal(new ImportResult(0, 0), result);
         Assert.Empty(_repo.Prompts);
     }
 
@@ -133,9 +133,9 @@ public sealed class ImportExportUseCaseTests
 
         // Clear and reimport
         _repo.Prompts.Clear();
-        var count = await _sut.ImportAsync(json);
+        var result = await _sut.ImportAsync(json);
 
-        Assert.Equal(1, count);
+        Assert.Equal(new ImportResult(1, 0), result);
         var imported = _repo.Prompts[0];
         Assert.Equal("Round Trip", imported.Title);
         Assert.Equal("Body content", imported.Body);
@@ -145,5 +145,15 @@ public sealed class ImportExportUseCaseTests
         Assert.Equal("claude", imported.ModelHint);
         Assert.Contains("alpha", imported.GetTags());
         Assert.Contains("beta", imported.GetTags());
+    }
+
+    [Fact]
+    public async Task ImportAsync_SameFileTwice_AddsNothing()
+    {
+        _repo.Prompts.Add(new Prompt { Id = 1, Title = "T", Body = "b" });
+        var json = await _sut.ExportAsync();
+
+        Assert.Equal(new ImportResult(0, 1), await _sut.ImportAsync(json));
+        Assert.Single(_repo.Prompts);
     }
 }

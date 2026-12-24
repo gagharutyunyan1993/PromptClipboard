@@ -7,17 +7,21 @@ public static partial class SearchQueryParser
 {
     private const int MaxTokens = 20;
 
+    /// <summary>The query text that filters by a tag: #email or #"code review".</summary>
+    public static string ToTagToken(string tag)
+        => tag.Any(char.IsWhiteSpace) || tag.StartsWith('"')
+            ? $"#\"{tag.Replace("\"", "\"\"")}\""
+            : "#" + tag;
+
     public static SearchQuery Parse(string rawQuery)
     {
         if (string.IsNullOrWhiteSpace(rawQuery))
             return new SearchQuery();
 
-        var tokens = Tokenize(rawQuery);
-        var isTruncated = tokens.Count > MaxTokens;
-        if (isTruncated)
-            tokens = tokens.Take(MaxTokens).ToList();
+        var tokens = Token().Matches(rawQuery);
 
         var freeText = new List<string>();
+        var exactTerms = new List<string>();
         var includeTags = new List<string>();
         var excludeTags = new List<string>();
         var excludeWords = new List<string>();
@@ -28,47 +32,59 @@ public static partial class SearchQueryParser
         int? recentLimit = null;
         var sort = SortMode.Relevance;
 
-        foreach (var token in tokens)
+        foreach (var token in tokens.Take(MaxTokens))
         {
-            if (token.StartsWith("-#", StringComparison.Ordinal))
+            var prefix = token.Groups["prefix"].Value.ToLowerInvariant();
+            var quoted = token.Groups["quoted"].Success;
+            var value = quoted
+                ? token.Groups["quoted"].Value.Replace("\"\"", "\"")
+                : token.Groups["word"].Value;
+
+            if (value.Length == 0) continue; // empty quotes
+
+            if (prefix == "-#")
             {
-                var tag = token[2..];
-                if (tag.Length > 0) excludeTags.Add(tag.ToLowerInvariant());
+                excludeTags.Add(value.ToLowerInvariant());
             }
-            else if (token.StartsWith('#'))
+            else if (prefix == "#")
             {
-                var tag = token[1..];
-                if (tag.Length > 0) includeTags.Add(tag.ToLowerInvariant());
+                includeTags.Add(value.ToLowerInvariant());
             }
-            else if (token.StartsWith('-') && token.Length > 1)
+            else if (prefix == "-")
             {
-                excludeWords.Add(token[1..]);
+                excludeWords.Add(value);
             }
-            else if (token.StartsWith("lang:", StringComparison.OrdinalIgnoreCase) && token.Length > 5)
+            else if (prefix == "lang:")
             {
-                langFilter ??= token[5..];
+                langFilter ??= value;
             }
-            else if (token.StartsWith("folder:", StringComparison.OrdinalIgnoreCase) && token.Length > 7)
+            else if (prefix == "folder:")
             {
-                folderFilter ??= token[7..];
+                folderFilter ??= value;
             }
-            else if (token.Equals("is:pinned", StringComparison.OrdinalIgnoreCase))
+            else if (quoted)
+            {
+                freeText.Add(value);
+                exactTerms.Add(value);
+            }
+            else if (value.Equals("is:pinned", StringComparison.OrdinalIgnoreCase))
             {
                 pinnedFilter = true;
             }
-            else if (token.Equals("is:template", StringComparison.OrdinalIgnoreCase))
+            else if (value.Equals("is:template", StringComparison.OrdinalIgnoreCase))
             {
                 hasTemplate = true;
             }
             else
             {
-                freeText.Add(token);
+                freeText.Add(value);
             }
         }
 
         return new SearchQuery
         {
             FreeTextTerms = freeText,
+            ExactTerms = exactTerms,
             IncludeTags = includeTags,
             ExcludeTags = excludeTags,
             ExcludeWords = excludeWords,
@@ -78,48 +94,14 @@ public static partial class SearchQueryParser
             HasTemplate = hasTemplate,
             RecentLimit = recentLimit,
             Sort = sort,
-            IsTruncated = isTruncated
+            IsTruncated = tokens.Count > MaxTokens
         };
     }
 
-    private static List<string> Tokenize(string input)
-    {
-        var tokens = new List<string>();
-        var i = 0;
-        while (i < input.Length)
-        {
-            // Skip whitespace
-            if (char.IsWhiteSpace(input[i]))
-            {
-                i++;
-                continue;
-            }
-
-            // Quoted phrase
-            if (input[i] == '"')
-            {
-                var closeQuote = input.IndexOf('"', i + 1);
-                if (closeQuote > i + 1)
-                {
-                    tokens.Add(input[(i + 1)..closeQuote]);
-                    i = closeQuote + 1;
-                    continue;
-                }
-                // Unclosed quote: treat '"' as literal part of token
-                // Fall through to regular token parsing (skip the quote char)
-                i++;
-                if (i >= input.Length) break;
-            }
-
-            // Regular token (until whitespace)
-            var start = i;
-            while (i < input.Length && !char.IsWhiteSpace(input[i]))
-                i++;
-            var tok = input[start..i];
-            if (tok.Length > 0)
-                tokens.Add(tok);
-        }
-
-        return tokens;
-    }
+    /// <summary>
+    /// An optional prefix, then a quoted string (with "" for a quote inside it) or a bare word.
+    /// A word without a prefix cannot start with a quote, so the search steps over a quote that is never closed.
+    /// </summary>
+    [GeneratedRegex("""(?>(?<prefix>-?#|(?:-|folder:|lang:)(?=\S))?)(?:"(?<quoted>(?:[^"]|"")*)"|(?<word>(?(prefix)\S|[^\s"])\S*))""", RegexOptions.IgnoreCase)]
+    private static partial Regex Token();
 }
