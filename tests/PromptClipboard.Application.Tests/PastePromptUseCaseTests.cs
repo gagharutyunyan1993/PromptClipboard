@@ -15,6 +15,7 @@ public sealed class PastePromptUseCaseTests
     private readonly PastePromptUseCase _sut;
 
     private string? _failReason;
+    private bool? _textOnClipboard;
     private bool _succeeded;
 
     public PastePromptUseCaseTests()
@@ -26,7 +27,7 @@ public sealed class PastePromptUseCaseTests
             PrePasteDelayMs = 0,
             PostPasteDelayMs = 0
         };
-        _sut.PasteFailed += reason => _failReason = reason;
+        _sut.PasteFailed += failure => (_failReason, _textOnClipboard) = (failure.Reason, failure.TextOnClipboard);
         _sut.PasteSucceeded += () => _succeeded = true;
 
         _repo.Prompts.Add(new Prompt { Id = 1, Title = "Test", Body = "body" });
@@ -147,6 +148,42 @@ public sealed class PastePromptUseCaseTests
         Assert.Null(_failReason);
         Assert.True(_succeeded);
         Assert.Equal(1L, _repo.LastMarkedUsedId);
+        Assert.Equal("resolved", _clipboard.LastText);
+    }
+
+    [Fact]
+    public async Task Execute_ClipboardLocked_AbortsBeforePasting()
+    {
+        _clipboard.ThrowOnSet = true;
+
+        await Execute();
+
+        Assert.Equal("Clipboard is in use by another app", _failReason);
+        Assert.False(_textOnClipboard);
+        Assert.Null(_repo.LastMarkedUsedId);
+    }
+
+    [Fact]
+    public async Task Execute_TargetWindowClosed_LeavesTextOnClipboard()
+    {
+        _focus.WindowValid = false;
+
+        await Execute();
+
+        Assert.True(_textOnClipboard);
+        Assert.Equal("resolved", _clipboard.LastText);
+    }
+
+    [Fact]
+    public async Task Execute_SetsClipboardOnlyAfterFocusIsBack()
+    {
+        // The clipboard history of Windows opens the clipboard 200 ms after a change; an early write makes Ctrl+V hit that moment
+        string? textAtFocus = "not called";
+        _focusRestore.OnRestore = () => textAtFocus = _clipboard.LastText;
+
+        await Execute();
+
+        Assert.Null(textAtFocus);
         Assert.Equal("resolved", _clipboard.LastText);
     }
 }

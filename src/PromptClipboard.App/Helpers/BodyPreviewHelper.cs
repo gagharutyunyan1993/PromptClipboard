@@ -5,8 +5,7 @@ public static class BodyPreviewHelper
     private const int LongCharThreshold = 220;
     private const int LongLineThreshold = 4;
     private const int CollapsedMaxChars = 80;
-    private const int ExpandedMaxLines = 10;
-    private const int ExpandedMaxChars = 3000;
+    private const int ExpandedMaxChars = 20_000;
 
     public static bool IsLongBody(string? body)
     {
@@ -64,24 +63,10 @@ public static class BodyPreviewHelper
         if (string.IsNullOrEmpty(body))
             return string.Empty;
 
-        var normalized = body.ReplaceLineEndings("\n");
-        var lines = normalized.TrimEnd('\n').Split('\n');
-
-        var totalLines = lines.Length;
-        var takeLines = Math.Min(totalLines, ExpandedMaxLines);
-        var result = string.Join("\n", lines.Take(takeLines));
-
-        var charsTruncated = false;
-        if (result.Length > ExpandedMaxChars)
-        {
-            result = result[..ExpandedMaxChars];
-            charsTruncated = true;
-        }
-
-        if (takeLines < totalLines || charsTruncated)
-            result += "\n... (use Edit for full text)";
-
-        return result;
+        var text = body.ReplaceLineEndings("\n").TrimEnd('\n');
+        return text.Length <= ExpandedMaxChars
+            ? text
+            : text[..ExpandedMaxChars] + "\n... (use Edit for full text)";
     }
 
     private static int CountLines(string body)

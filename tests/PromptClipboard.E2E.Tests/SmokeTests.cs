@@ -22,7 +22,7 @@ public sealed class SmokeTests : IClassFixture<AppFixture>
     public void App_Launches_WithoutCrashing()
     {
         Assert.NotNull(_fixture.AppProcess);
-        Assert.False(_fixture.AppProcess!.HasExited, "App should still be running after 3s");
+        Assert.False(_fixture.AppProcess!.HasExited, "App should still be running");
     }
 
     [Fact]

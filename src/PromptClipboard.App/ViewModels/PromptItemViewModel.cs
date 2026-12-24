@@ -1,19 +1,21 @@
 namespace PromptClipboard.App.ViewModels;
 
 using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
 using PromptClipboard.App.Helpers;
 using PromptClipboard.Domain.Entities;
 
 public partial class PromptItemViewModel : ObservableObject
 {
-    public Prompt Prompt { get; }
+    public Prompt Prompt { get; private set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(PreviewText))]
-    [NotifyPropertyChangedFor(nameof(MetaLabel))]
     [NotifyPropertyChangedFor(nameof(ToggleLabel))]
     private bool _isExpanded;
+
+    /// <summary>True for a moment after the prompt was copied: the copy button shows a check mark.</summary>
+    [ObservableProperty]
+    private bool _isCopied;
 
     public bool IsLongBody => BodyPreviewHelper.IsLongBody(Prompt.Body);
 
@@ -39,9 +41,19 @@ public partial class PromptItemViewModel : ObservableObject
         Prompt = prompt;
     }
 
-    [RelayCommand]
-    private void ToggleExpanded()
+    /// <summary>Takes the reloaded data. The card itself stays: selected, expanded and in view as it was.</summary>
+    public void Update(Prompt prompt)
     {
-        IsExpanded = !IsExpanded;
+        Prompt = prompt;
+        if (!IsLongBody)
+            IsExpanded = false;
+        OnPropertyChanged(string.Empty);
+    }
+
+    public async Task FlashCopiedAsync()
+    {
+        IsCopied = true;
+        await Task.Delay(1500);
+        IsCopied = false;
     }
 }

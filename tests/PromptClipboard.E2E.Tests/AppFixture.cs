@@ -6,25 +6,44 @@ public sealed class AppFixture : IDisposable
 {
     public Process? AppProcess { get; private set; }
 
+    /// <summary>The app's data folder: a temporary one, so the user's prompts and a running installed copy stay untouched.</summary>
+    public string DataDir { get; } = Path.Combine(Path.GetTempPath(), $"pc-e2e-{Guid.NewGuid():N}");
+
+    public string LogText
+    {
+        get
+        {
+            var file = Directory.Exists(Path.Combine(DataDir, "logs"))
+                ? Directory.EnumerateFiles(Path.Combine(DataDir, "logs")).FirstOrDefault()
+                : null;
+            if (file == null) return string.Empty;
+            using var reader = new StreamReader(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+            return reader.ReadToEnd();
+        }
+    }
+
+    public string SettingsText => File.ReadAllText(Path.Combine(DataDir, "settings.json"));
+
     public AppFixture()
     {
-        // Kill any running instance first (single-instance mutex blocks second launch)
-        foreach (var proc in Process.GetProcessesByName("PromptClipboard.App"))
-        {
-            try { proc.Kill(); } catch { /* ignore */ }
-        }
-        Thread.Sleep(1000);
+        // Not the default hotkey: an installed copy may be running and have it
+        Directory.CreateDirectory(DataDir);
+        File.WriteAllText(Path.Combine(DataDir, "settings.json"),
+            """{ "hotkey": "Ctrl+Alt+Shift+F9", "hotkeyModifiers": 7, "hotkeyVk": 120 }""");
 
-        var exePath = FindAppExe();
-        if (exePath != null && File.Exists(exePath))
-        {
-            AppProcess = Process.Start(new ProcessStartInfo
-            {
-                FileName = exePath,
-                UseShellExecute = false
-            });
-            Thread.Sleep(3000); // Wait for app to initialize
-        }
+        AppProcess = StartApp();
+        for (var i = 0; i < 60 && !LogText.Contains("started successfully"); i++)
+            Thread.Sleep(250);
+    }
+
+    /// <summary>Starts the app on the temporary data folder; null if it is not built.</summary>
+    public Process? StartApp()
+    {
+        if (FindAppExe() is not { } exePath) return null;
+
+        var info = new ProcessStartInfo { FileName = exePath, UseShellExecute = false };
+        info.Environment["PROMPTCLIPBOARD_DATA_DIR"] = DataDir;
+        return Process.Start(info);
     }
 
     private static string? FindAppExe()
@@ -45,10 +64,10 @@ public sealed class AppFixture : IDisposable
     {
         if (AppProcess is { HasExited: false })
         {
-            AppProcess.CloseMainWindow();
-            if (!AppProcess.WaitForExit(5000))
-                AppProcess.Kill();
+            AppProcess.Kill();
+            AppProcess.WaitForExit(5000);
         }
         AppProcess?.Dispose();
+        try { Directory.Delete(DataDir, recursive: true); } catch (IOException) { /* a leftover in the temp folder does no harm */ }
     }
 }

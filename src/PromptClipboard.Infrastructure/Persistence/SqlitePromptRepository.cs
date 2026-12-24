@@ -131,6 +131,10 @@ public sealed class SqlitePromptRepository : IPromptRepository, IAdvancedSearchR
         }
     }
 
+    /// <summary>
+    /// Saves what the user edits. The usage counters belong to MarkUsedAsync: the given object may have been
+    /// loaded before the prompt was used.
+    /// </summary>
     public async Task UpdateAsync(Prompt prompt, CancellationToken ct = default)
     {
         using var conn = _factory.CreateConnection();
@@ -142,8 +146,7 @@ public sealed class SqlitePromptRepository : IPromptRepository, IAdvancedSearchR
             cmd.CommandText = """
                 UPDATE prompts SET
                     title = @title, body = @body, tags_json = @tags_json, tags_text = @tags_text,
-                    folder = @folder, updated_at = @updated_at, last_used_at = @last_used_at,
-                    use_count = @use_count, is_pinned = @is_pinned, lang = @lang,
+                    folder = @folder, updated_at = @updated_at, is_pinned = @is_pinned, lang = @lang,
                     model_hint = @model_hint, version_parent_id = @version_parent_id,
                     body_hash = @body_hash
                 WHERE id = @id
@@ -238,7 +241,7 @@ public sealed class SqlitePromptRepository : IPromptRepository, IAdvancedSearchR
     }
 
     /// <summary>
-    /// Advanced search using SearchQuery AST. Returns up to MaxResults+1 for HasMore detection.
+    /// Advanced search using SearchQuery AST. Returns up to Limit+1 for HasMore detection.
     /// </summary>
     public async Task<List<Prompt>> SearchAsync(SearchQuery query, CancellationToken ct = default)
     {
@@ -310,14 +313,14 @@ public sealed class SqlitePromptRepository : IPromptRepository, IAdvancedSearchR
         // Folder filter
         if (!string.IsNullOrWhiteSpace(query.FolderFilter))
         {
-            sql.Append(" AND p.folder = @folder");
+            sql.Append(" AND p.folder = @folder COLLATE NOCASE");
             parameters.Add(("@folder", query.FolderFilter));
         }
 
         // Lang filter
         if (!string.IsNullOrWhiteSpace(query.LangFilter))
         {
-            sql.Append(" AND p.lang = @lang");
+            sql.Append(" AND p.lang = @lang COLLATE NOCASE");
             parameters.Add(("@lang", query.LangFilter));
         }
 
@@ -330,7 +333,8 @@ public sealed class SqlitePromptRepository : IPromptRepository, IAdvancedSearchR
         // Template filter
         if (query.HasTemplate == true)
         {
-            sql.Append(" AND p.body LIKE '%{{%'");
+            conn.CreateFunction("has_placeholders", (string body) => TemplateSyntax.HasPlaceholders(body), isDeterministic: true);
+            sql.Append(" AND has_placeholders(p.body)");
         }
 
         // Recent filter
@@ -361,7 +365,7 @@ public sealed class SqlitePromptRepository : IPromptRepository, IAdvancedSearchR
         }
 
         // Limit
-        var limit = query.RecentLimit ?? (SearchDefaults.MaxResults + 1);
+        var limit = query.RecentLimit ?? (query.Limit + 1);
         sql.Append(" LIMIT @limit");
         parameters.Add(("@limit", limit));
 

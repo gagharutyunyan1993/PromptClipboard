@@ -28,9 +28,14 @@ public sealed class SearchRankingService
 
     public Task<SearchResult> SearchAsync(SearchQuery query, CancellationToken ct = default)
     {
-        if (IsDefaultListQuery(query))
-            return GetDefaultListAsync(ct);
-        return SearchAdvancedAsync(query, ct);
+        if (!IsDefaultListQuery(query))
+            return SearchAdvancedAsync(query, ct);
+
+        // The merged default list only covers the first page. PinnedFirst sorts the same way
+        // (pinned, then last used or created, then id), so it can serve the longer list.
+        return query.Limit > SearchDefaults.MaxResults && _advancedRepo != null
+            ? SearchAdvancedAsync(query with { Sort = SortMode.PinnedFirst }, ct)
+            : GetDefaultListAsync(ct);
     }
 
     private static bool IsDefaultListQuery(SearchQuery q)
@@ -49,9 +54,9 @@ public sealed class SearchRankingService
     {
         var results = await _advancedRepo!.SearchAsync(query, ct);
 
-        var hasMore = results.Count > SearchDefaults.MaxResults;
+        var hasMore = results.Count > query.Limit;
         if (hasMore)
-            results = results.Take(SearchDefaults.MaxResults).ToList();
+            results = results.Take(query.Limit).ToList();
 
         return new SearchResult(results, hasMore, query.IsTruncated);
     }

@@ -6,5 +6,11 @@ internal sealed class FakeFocusRestoreService : IFocusRestoreService
 {
     public bool RestoreFocusResult { get; set; } = true;
 
-    public bool RestoreFocus(IntPtr targetHwnd) => RestoreFocusResult;
+    public Action? OnRestore { get; set; }
+
+    public bool RestoreFocus(IntPtr targetHwnd)
+    {
+        OnRestore?.Invoke();
+        return RestoreFocusResult;
+    }
 }

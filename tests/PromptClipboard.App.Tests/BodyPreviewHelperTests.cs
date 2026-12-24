@@ -154,41 +154,29 @@ public class BodyPreviewHelperTests
     }
 
     [Fact]
-    public void GetExpandedPreview_Over10Lines_TruncatesWithHint()
+    public void GetExpandedPreview_ManyLines_ReturnsAll()
     {
         var lines = Enumerable.Range(1, 20).Select(i => $"Line {i}");
         var body = string.Join("\n", lines);
 
         var result = BodyPreviewHelper.GetExpandedPreview(body);
 
-        // Should contain first 10 lines
-        Assert.Contains("Line 1", result);
-        Assert.Contains("Line 10", result);
-        Assert.DoesNotContain("Line 11", result);
+        Assert.Equal(body, result);
+    }
+
+    [Fact]
+    public void GetExpandedPreview_Over20000Chars_TruncatesWithHint()
+    {
+        var result = BodyPreviewHelper.GetExpandedPreview(new string('a', 20_001));
+
+        Assert.StartsWith(new string('a', 20_000) + "\n", result);
         Assert.Contains("use Edit for full text", result);
     }
 
     [Fact]
-    public void GetExpandedPreview_VeryLongLines_TruncatesByChars()
+    public void GetExpandedPreview_Exactly20000Chars_NoFalseHint()
     {
-        // 5 lines of 1000 chars each = 5000 chars, exceeds 3000 limit
-        var lines = Enumerable.Range(1, 5).Select(_ => new string('a', 1000));
-        var body = string.Join("\n", lines);
-
-        var result = BodyPreviewHelper.GetExpandedPreview(body);
-        Assert.Contains("use Edit for full text", result);
-    }
-
-    [Fact]
-    public void GetExpandedPreview_Exactly3000Chars_NoFalseHint()
-    {
-        // Build text that is exactly 3000 chars and fits in 10 lines — no truncation should occur
-        // 9 lines of 296 chars + newlines (9 * 296 + 9 newlines = 2664 + 9 = 2673), last line = 327 chars → total = 3000
-        var shortLines = Enumerable.Range(1, 9).Select(_ => new string('a', 296));
-        var lastLine = new string('b', 327);
-        var body = string.Join("\n", shortLines.Append(lastLine));
-
-        Assert.Equal(3000, body.Length); // Sanity check
+        var body = new string('a', 20_000);
 
         var result = BodyPreviewHelper.GetExpandedPreview(body);
         Assert.DoesNotContain("use Edit", result);

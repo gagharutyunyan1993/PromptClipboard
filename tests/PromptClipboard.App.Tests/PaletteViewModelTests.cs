@@ -46,6 +46,8 @@ public class PaletteViewModelTests
         Assert.Equal(-1, _vm.SelectedIndex);
         Assert.Null(_vm.SelectedPrompt);
         Assert.Contains(_sink.LogEvents, e => e.Level == LogEventLevel.Error);
+        Assert.True(_vm.ShowLoadError);
+        Assert.False(_vm.ShowNoResults);
     }
 
     [Fact]
@@ -124,7 +126,7 @@ public class PaletteViewModelTests
 
         // Act: toggle expand on the item
         var item = _vm.Prompts[0];
-        item.ToggleExpandedCommand.Execute(null);
+        _vm.ToggleExpandedCommand.Execute(item);
 
         // Assert: paste was NOT triggered
         Assert.False(pasteFired);
@@ -132,7 +134,7 @@ public class PaletteViewModelTests
     }
 
     [Fact]
-    public async Task LoadPrompts_ResetsIsExpanded()
+    public async Task LoadPrompts_QueryChanged_ResetsIsExpanded()
     {
         var longBody = string.Join("\n", Enumerable.Range(1, 20).Select(i => $"Line {i}"));
         _repo.Prompts.Add(new Prompt { Id = 1, Title = "Long", Body = longBody });
@@ -141,8 +143,7 @@ public class PaletteViewModelTests
         // Expand the item
         _vm.Prompts[0].IsExpanded = true;
 
-        // Reload — should get fresh PromptItemViewModels with IsExpanded=false
-        await _vm.LoadPromptsAsync();
+        await _vm.LoadPromptsAsync("Long");
 
         Assert.False(_vm.Prompts[0].IsExpanded);
     }
@@ -261,7 +262,7 @@ public class PaletteViewModelTests
         _repo.Prompts.Add(new Prompt { Id = 1, Title = "A", Body = "a", LastUsedAt = DateTime.UtcNow });
         _repo.Prompts.Add(new Prompt { Id = 2, Title = "B", Body = "b", LastUsedAt = DateTime.UtcNow });
         await _vm.LoadPromptsAsync("A");
-        Assert.Equal("Showing 1", _vm.ResultCountText);
+        Assert.Equal("1 prompt", _vm.ResultCountText);
     }
 
     [Fact]
@@ -331,18 +332,18 @@ public class PaletteViewModelTests
     }
 
     [Fact]
-    public void ShowPalette_LoadFailure_ShowsErrorState()
+    public async Task ShowPalette_LoadFailure_ShowsErrorState()
     {
         _repo.ThrowOnSearch = true;
-        _vm.SetTransientLoadError("Couldn't load prompts.");
+        await _vm.ReloadAsync();
         Assert.True(_vm.ShowLoadError);
-        Assert.Equal("Couldn't load prompts.", _vm.TransientLoadError);
+        Assert.False(_vm.ShowEmptyDatabase);
     }
 
     [Fact]
     public async Task ShowPalette_LoadRecovery_ClearsTransientLoadError()
     {
-        _vm.SetTransientLoadError("Error occurred");
+        _vm.TransientLoadError = "Error occurred";
         Assert.True(_vm.ShowLoadError);
 
         // Successful load should clear error
@@ -535,55 +536,6 @@ public class PaletteViewModelTests
     }
 
     [Fact]
-    public async Task FocusOnNewPrompt_NotInFiltered_ShowsBanner()
-    {
-        _repo.Prompts.Add(new Prompt { Id = 1, Title = "Alpha" });
-
-        var log = new LoggerConfiguration().CreateLogger();
-        var quickAdd = new QuickAddViewModel(_repo, _repo, _repo, log);
-        _vm.InitializeQuickAdd(quickAdd);
-
-        // Set a filter that excludes our new prompt
-        _vm.SearchText = "NonExistent";
-        await Task.Delay(50); // debounce
-
-        // The banner mechanism works via _pendingNewPromptId
-        Assert.False(_vm.ShowNewPromptBanner); // no pending initially
-    }
-
-    [Fact]
-    public async Task RevealNewPrompt_ClearsFiltersAndSelects()
-    {
-        _repo.Prompts.AddRange(new[]
-        {
-            new Prompt { Id = 1, Title = "Alpha" },
-            new Prompt { Id = 2, Title = "Beta" },
-        });
-
-        await _vm.LoadPromptsAsync();
-        _vm.IsFilterPinned = true;
-
-        // Simulate reveal by directly calling the command
-        // We need to set _pendingNewPromptId - use reflection or just test the public API
-        // RevealNewPrompt is a no-op without _pendingNewPromptId
-        await _vm.RevealNewPromptCommand.ExecuteAsync(null);
-
-        // Without _pendingNewPromptId set, it's a no-op — just verify no crash
-        Assert.Equal(PaletteMode.List, _vm.Mode);
-    }
-
-    [Fact]
-    public async Task RevealNewPrompt_RevealCard_ClearedOnNextLoad()
-    {
-        _repo.Prompts.Add(new Prompt { Id = 1, Title = "Alpha" });
-        await _vm.LoadPromptsAsync();
-
-        // RevealedPrompt is set to null by LoadPromptsAsync
-        Assert.False(_vm.ShowRevealedPrompt);
-        Assert.Null(_vm.RevealedPrompt);
-    }
-
-    [Fact]
     public void RequestUpdateCommand_RaisesUpdateRequested()
     {
         var fired = false;
@@ -614,5 +566,271 @@ public class PaletteViewModelTests
         Assert.Equal("hello world", quickAdd.Title);
         Assert.Equal("email", quickAdd.TagsInput);
         Assert.Equal("en", quickAdd.Lang);
+    }
+
+    // ── Long lists ────────────────────────────────────────────────────
+
+    private void AddPrompts(int count)
+    {
+        for (var i = 1; i <= count; i++)
+            _repo.Prompts.Add(new Prompt { Id = i, Title = $"P{i}", Body = $"Body{i}" });
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("P")]
+    public async Task LoadMore_120Prompts_ReachesAllAndKeepsSelection(string search)
+    {
+        AddPrompts(120);
+        _vm.SearchText = search;
+        await _vm.LoadPromptsAsync();
+        Assert.Equal(50, _vm.Prompts.Count);
+        var first50 = _vm.Prompts.ToList();
+        _vm.SelectedIndex = 7;
+        var selected = _vm.SelectedPrompt;
+
+        await _vm.LoadMoreAsync();
+        await _vm.LoadMoreAsync();
+        await _vm.LoadMoreAsync();
+
+        Assert.Equal(120, _vm.Prompts.Select(p => p.Prompt.Id).Distinct().Count());
+        Assert.Equal(first50, _vm.Prompts.Take(50)); // the same cards in the same order: nothing jumps
+        Assert.Same(selected, _vm.SelectedPrompt);
+        Assert.Equal("120 prompts", _vm.ResultCountText);
+    }
+
+    [Fact]
+    public async Task MoveDown_LastLoadedPrompt_LoadsNextPage()
+    {
+        AddPrompts(60);
+        await _vm.LoadPromptsAsync();
+        _vm.SelectedIndex = 49;
+
+        await _vm.MoveDownCommand.ExecuteAsync(null);
+
+        Assert.Equal(50, _vm.SelectedIndex);
+        Assert.Equal(60, _vm.Prompts.Count);
+    }
+
+    [Fact]
+    public async Task MoveBy_PastTheEnds_StopsAtFirstAndLast()
+    {
+        AddPrompts(5);
+        await _vm.LoadPromptsAsync();
+
+        _vm.MoveBy(100);
+        Assert.Equal(4, _vm.SelectedIndex);
+        _vm.MoveBy(-100);
+        Assert.Equal(0, _vm.SelectedIndex);
+    }
+
+    // ── Reloading ─────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task LoadPrompts_SameQuery_KeepsCardsAndExpansion()
+    {
+        _repo.Prompts.Add(new Prompt { Id = 1, Title = "Long", Body = new string('x', 300) });
+        await _vm.LoadPromptsAsync();
+        var card = _vm.Prompts[0];
+        card.IsExpanded = true;
+
+        await _vm.LoadPromptsAsync();
+
+        Assert.Same(card, _vm.Prompts[0]);
+        Assert.True(card.IsExpanded);
+    }
+
+    [Fact]
+    public async Task LoadPrompts_SelectedPromptDeleted_SelectsNextOne()
+    {
+        AddPrompts(5);
+        await _vm.LoadPromptsAsync();
+        _vm.SelectedIndex = 2;
+        var next = _vm.Prompts[3].Prompt.Id;
+
+        _repo.Prompts.RemoveAll(p => p.Id == _vm.SelectedPrompt!.Prompt.Id);
+        await _vm.LoadPromptsAsync();
+
+        Assert.Equal(next, _vm.SelectedPrompt!.Prompt.Id);
+    }
+
+    [Fact]
+    public async Task LoadPrompts_PromptPinned_MovesItWithoutScrolling()
+    {
+        AddPrompts(5);
+        await _vm.LoadPromptsAsync();
+        _vm.SelectedIndex = 3;
+        var card = _vm.SelectedPrompt!;
+        var scrolls = 0;
+        _vm.SelectionScrollRequested += () => scrolls++;
+
+        card.Prompt.IsPinned = true;
+        await _vm.LoadPromptsAsync();
+
+        Assert.Same(card, _vm.SelectedPrompt);
+        Assert.Equal(0, _vm.SelectedIndex);
+        Assert.Equal(0, scrolls);
+    }
+
+    [Fact]
+    public async Task LoadPrompts_OlderLoadFinishesLast_IsIgnored()
+    {
+        _repo.Prompts.Add(new Prompt { Id = 1, Title = "Alpha", Body = "a1" });
+        _repo.Prompts.Add(new Prompt { Id = 2, Title = "Beta", Body = "b2" });
+        var gate = new TaskCompletionSource();
+        _repo.NextSearchDelay = gate.Task;
+
+        var older = _vm.LoadPromptsAsync("Alpha");
+        await _vm.LoadPromptsAsync("Beta");
+        gate.SetResult();
+        await older;
+
+        Assert.Equal("Beta", Assert.Single(_vm.Prompts).Prompt.Title);
+    }
+
+    [Fact]
+    public async Task LoadPrompts_ReloadFails_KeepsListAndShowsError()
+    {
+        AddPrompts(3);
+        await _vm.LoadPromptsAsync();
+        _repo.ThrowOnSearch = true;
+
+        await _vm.LoadPromptsAsync();
+
+        Assert.Equal(3, _vm.Prompts.Count);
+        Assert.True(_vm.ShowLoadError);
+    }
+
+    [Fact]
+    public async Task Paste_RightAfterTyping_UsesNewResults()
+    {
+        _repo.Prompts.Add(new Prompt { Id = 1, Title = "Alpha", Body = "a1", IsPinned = true });
+        _repo.Prompts.Add(new Prompt { Id = 2, Title = "Beta", Body = "b2" });
+        var vm = new PaletteViewModel(new SearchRankingService(_repo, _repo), _repo, new LoggerConfiguration().CreateLogger(), debounceMs: 60_000);
+        await vm.LoadPromptsAsync();
+        Prompt? pasted = null;
+        vm.PasteRequested += p => pasted = p;
+
+        vm.SearchText = "Beta";
+        await vm.PasteCommand.ExecuteAsync(null);
+
+        Assert.Equal("Beta", pasted!.Title);
+    }
+
+    // ── Saved prompts ─────────────────────────────────────────────────
+
+    [Fact]
+    public async Task ReloadAndSelect_PromptVisible_SelectsIt()
+    {
+        AddPrompts(5);
+
+        await _vm.ReloadAndSelectAsync(2);
+
+        Assert.Equal(2, _vm.SelectedPrompt!.Prompt.Id);
+        Assert.False(_vm.ShowNewPromptBanner);
+    }
+
+    [Fact]
+    public async Task RevealNewPrompt_HiddenBySearch_ClearsFiltersAndSelects()
+    {
+        AddPrompts(80);
+        _vm.SearchText = "NonExistent";
+        _vm.IsFilterPinned = true;
+        await _vm.ReloadAndSelectAsync(1); // the oldest one, on the second page
+        Assert.True(_vm.ShowNewPromptBanner);
+
+        await _vm.RevealNewPromptCommand.ExecuteAsync(null);
+
+        Assert.Equal(1, _vm.SelectedPrompt!.Prompt.Id);
+        Assert.Equal(string.Empty, _vm.SearchText);
+        Assert.False(_vm.IsFilterPinned);
+        Assert.False(_vm.ShowNewPromptBanner);
+    }
+
+    [Fact]
+    public void QuickAdd_OpenDuplicate_OpensThatPromptInEditor()
+    {
+        AddPrompts(3);
+        var quickAdd = new QuickAddViewModel(_repo, _repo, _repo, new LoggerConfiguration().CreateLogger());
+        _vm.InitializeQuickAdd(quickAdd);
+        _vm.EnterQuickAddCommand.Execute(null);
+        Prompt? edited = null;
+        _vm.EditRequested += p => edited = p;
+
+        quickAdd.DuplicateId = 2;
+        quickAdd.OpenDuplicateCommand.Execute(null);
+
+        Assert.Equal(2, edited!.Id);
+        Assert.Equal(PaletteMode.List, _vm.Mode);
+    }
+
+    // ── Copying ───────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task ShowCopied_ShowsToastAndMarksCard()
+    {
+        AddPrompts(2);
+        await _vm.LoadPromptsAsync();
+
+        _vm.ShowCopied(1);
+
+        Assert.Equal("Copied to clipboard", _vm.ToastText);
+        Assert.False(_vm.ToastIsError);
+        Assert.Equal(1, Assert.Single(_vm.Prompts, p => p.IsCopied).Prompt.Id);
+    }
+
+    [Fact]
+    public async Task CopyPrompt_WithCard_CopiesThatCardNotTheSelectedOne()
+    {
+        AddPrompts(3);
+        await _vm.LoadPromptsAsync();
+        Prompt? copied = null;
+        _vm.CopyRequested += p => copied = p;
+
+        await _vm.CopyPromptCommand.ExecuteAsync(_vm.Prompts[2]);
+
+        Assert.Same(_vm.Prompts[2].Prompt, copied);
+    }
+
+    // ── Search box helpers ────────────────────────────────────────────
+
+    [Fact]
+    public void FilterByTag_AddsTagOnce()
+    {
+        _vm.SearchText = "hello";
+
+        _vm.FilterByTagCommand.Execute("code review");
+        _vm.FilterByTagCommand.Execute("code review");
+
+        Assert.Equal("hello #\"code review\"", _vm.SearchText);
+        Assert.Equal(["code review"], _vm.BuildCurrentQuery().IncludeTags);
+    }
+
+    [Fact]
+    public void EnterHint_WithoutTarget_SaysCopy()
+    {
+        _vm.HasTarget = false;
+        Assert.Equal("copy", _vm.EnterHint);
+        _vm.HasTarget = true;
+        Assert.Equal("paste", _vm.EnterHint);
+    }
+
+    // ── Undo ──────────────────────────────────────────────────────────
+
+    [Fact]
+    public void UndoDelete_RestoresLastDeletedOnce()
+    {
+        var restored = new List<Prompt>();
+        _vm.UndoDeleteRequested += restored.Add;
+        var prompt = new Prompt { Title = "Gone" };
+
+        _vm.ShowDeleted(prompt);
+        Assert.True(_vm.ToastOffersUndo);
+        _vm.OnPaletteHidden(); // closing the palette does not lose the prompt
+        _vm.UndoDeleteCommand.Execute(null);
+        _vm.UndoDeleteCommand.Execute(null);
+
+        Assert.Same(prompt, Assert.Single(restored));
+        Assert.False(_vm.CanUndoDelete);
     }
 }

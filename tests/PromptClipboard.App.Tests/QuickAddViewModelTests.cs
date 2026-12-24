@@ -170,4 +170,46 @@ public class QuickAddViewModelTests
         Assert.Contains("work", tags);
         Assert.Contains("personal", tags);
     }
+
+    [Fact]
+    public async Task Save_WithoutTitle_TakesFirstLineOfBody()
+    {
+        var vm = CreateVm();
+        vm.Show();
+        vm.Body = "\n  Summarize this text  \nin three sentences";
+
+        await vm.SaveCommand.ExecuteAsync(null);
+
+        Assert.Equal("Summarize this text", Assert.Single(_repo.Prompts).Title);
+    }
+
+    [Fact]
+    public async Task Save_RepositoryFails_KeepsTextAndShowsError()
+    {
+        _repo.ThrowOnWrite = true;
+        var vm = CreateVm();
+        vm.Show("Title");
+        vm.Body = "typed text";
+        var created = false;
+        vm.PromptCreated += _ => created = true;
+
+        await vm.SaveCommand.ExecuteAsync(null);
+
+        Assert.NotNull(vm.ErrorText);
+        Assert.Equal("typed text", vm.Body);
+        Assert.False(created);
+    }
+
+    [Fact]
+    public void OpenDuplicate_RaisesOpenExistingWithItsId()
+    {
+        var vm = CreateVm();
+        vm.DuplicateId = 42;
+        long? opened = null;
+        vm.OpenExistingRequested += id => opened = id;
+
+        vm.OpenDuplicateCommand.Execute(null);
+
+        Assert.Equal(42, opened);
+    }
 }

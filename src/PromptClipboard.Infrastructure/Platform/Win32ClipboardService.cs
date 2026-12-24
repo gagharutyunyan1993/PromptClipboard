@@ -9,6 +9,7 @@ public sealed class Win32ClipboardService : IClipboardService
 {
     private readonly ILogger _log;
     private static readonly string MarkerFormat = "PromptClipboard.Marker";
+    private static readonly int[] LockedRetryDelaysMs = [30, 60, 120, 250, 500, 1000];
 
     public Win32ClipboardService(ILogger log)
     {
@@ -41,24 +42,69 @@ public sealed class Win32ClipboardService : IClipboardService
         }, "Save");
     }
 
-    public void SetTextWithMarker(string text, Guid operationId)
+    public async Task SetTextWithMarkerAsync(string text, Guid operationId, CancellationToken ct = default)
     {
-        // Try native Win32 first — much more reliable than WPF/OLE
-        if (TrySetTextNative(text))
+        // CF_UNICODETEXT ends lines with CRLF; prompts are often stored with LF
+        text = text.Replace("\r\n", "\n").Replace("\n", "\r\n");
+
+        for (var attempt = 0; !NativeMethods.OpenClipboard(IntPtr.Zero); attempt++)
+        {
+            if (attempt == LockedRetryDelaysMs.Length)
+                throw new InvalidOperationException("Another application keeps the clipboard locked");
+
+            _log.Debug("Clipboard is locked, attempt {Attempt}, retrying in {Delay}ms...",
+                attempt + 1, LockedRetryDelaysMs[attempt]);
+            await Task.Delay(LockedRetryDelaysMs[attempt], ct);
+        }
+
+        // Native Win32 first — much more reliable than WPF/OLE
+        if (SetTextAndClose(text))
         {
             _log.Debug("Clipboard text set via native Win32 API");
             return;
         }
 
-        // Fallback to WPF
-        _log.Debug("Native clipboard failed, falling back to WPF");
-        RetryClipboardOp(() =>
+        // Only now that the clipboard is not locked: WPF blocks the thread for a second or more if it is
+        _log.Warning("Native clipboard failed, falling back to WPF");
+        try
         {
             var data = new DataObject();
             data.SetData(DataFormats.UnicodeText, text);
             data.SetData(MarkerFormat, operationId.ToString());
             Clipboard.SetDataObject(data, true);
-        }, "SetTextWithMarker");
+        }
+        catch (ExternalException ex)
+        {
+            throw new InvalidOperationException("Could not put text on the clipboard", ex);
+        }
+    }
+
+    public string? GetText()
+    {
+        for (var attempt = 1; !NativeMethods.OpenClipboard(IntPtr.Zero); attempt++)
+        {
+            if (attempt == 5)
+            {
+                _log.Warning("Failed to read clipboard text: another application keeps the clipboard locked");
+                return null;
+            }
+            Thread.Sleep(25);
+        }
+
+        try
+        {
+            var hGlobal = NativeMethods.GetClipboardData(NativeMethods.CF_UNICODETEXT);
+            if (hGlobal == IntPtr.Zero)
+                return null;
+
+            var text = Marshal.PtrToStringUni(NativeMethods.GlobalLock(hGlobal));
+            NativeMethods.GlobalUnlock(hGlobal);
+            return text;
+        }
+        finally
+        {
+            NativeMethods.CloseClipboard();
+        }
     }
 
     public bool HasMarker(Guid operationId)
@@ -94,35 +140,13 @@ public sealed class Win32ClipboardService : IClipboardService
     }
 
     /// <summary>
-    /// Sets clipboard text using native Win32 API (bypasses WPF/OLE).
+    /// Sets the text of the open clipboard using native Win32 API (bypasses WPF/OLE) and closes it.
     /// More reliable — same approach as Windows clipboard (Win+V).
     /// </summary>
-    private bool TrySetTextNative(string text)
+    private static bool SetTextAndClose(string text)
     {
-        var delays = new[] { 30, 60, 120, 250, 500, 1000 };
-        for (var attempt = 0; attempt < delays.Length; attempt++)
-        {
-            if (TrySetTextNativeOnce(text))
-                return true;
-
-            _log.Debug("Native OpenClipboard attempt {Attempt}/{Total} failed, retrying in {Delay}ms...",
-                attempt + 1, delays.Length, delays[attempt]);
-            Thread.Sleep(delays[attempt]);
-        }
-
-        // Last attempt
-        return TrySetTextNativeOnce(text);
-    }
-
-    private bool TrySetTextNativeOnce(string text)
-    {
-        if (!NativeMethods.OpenClipboard(IntPtr.Zero))
-            return false;
-
         try
         {
-            NativeMethods.EmptyClipboard();
-
             var chars = text.ToCharArray();
             var byteCount = (nuint)((chars.Length + 1) * sizeof(char));
             var hGlobal = NativeMethods.GlobalAlloc(NativeMethods.GMEM_MOVEABLE, byteCount);
@@ -136,17 +160,13 @@ public sealed class Win32ClipboardService : IClipboardService
                 return false;
             }
 
-            try
-            {
-                Marshal.Copy(chars, 0, ptr, chars.Length);
-                // Null-terminate
-                Marshal.WriteInt16(ptr + chars.Length * sizeof(char), 0);
-            }
-            finally
-            {
-                NativeMethods.GlobalUnlock(hGlobal);
-            }
+            Marshal.Copy(chars, 0, ptr, chars.Length);
+            // Null-terminate
+            Marshal.WriteInt16(ptr + chars.Length * sizeof(char), 0);
+            NativeMethods.GlobalUnlock(hGlobal);
 
+            // Not earlier: if there is no memory for the text, the user keeps what was on the clipboard
+            NativeMethods.EmptyClipboard();
             var result = NativeMethods.SetClipboardData(NativeMethods.CF_UNICODETEXT, hGlobal);
             if (result == IntPtr.Zero)
             {

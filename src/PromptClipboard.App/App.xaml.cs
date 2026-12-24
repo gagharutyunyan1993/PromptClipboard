@@ -1,10 +1,13 @@
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using Hardcodet.Wpf.TaskbarNotification;
 using Microsoft.Extensions.DependencyInjection;
 using PromptClipboard.App.Handlers;
+using PromptClipboard.App.Helpers;
 using PromptClipboard.App.Interfaces;
 using PromptClipboard.App.ViewModels;
 using PromptClipboard.App.Views;
@@ -29,9 +32,21 @@ public partial class App : System.Windows.Application
     private bool _ownsMutex;
     private System.Windows.Controls.MenuItem? _updateMenuItem;
 
-    private static readonly string AppDataPath = Path.Combine(
+    private EventWaitHandle? _showRequest;
+    private string? _activeHotkey;
+
+    /// <summary>Another data folder, for tests. Such an instance runs next to the normal one.</summary>
+    private static readonly string? DataDirOverride = Environment.GetEnvironmentVariable("PROMPTCLIPBOARD_DATA_DIR") is { Length: > 0 } dir
+        ? Path.GetFullPath(dir)
+        : null;
+
+    private static readonly string AppDataPath = DataDirOverride ?? Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "PromptClipboard");
+
+    private static readonly string InstanceName = "PromptClipboard_SingleInstance" + (DataDirOverride == null
+        ? string.Empty
+        : "_" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(DataDirOverride.ToUpperInvariant())))[..16]);
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -43,14 +58,16 @@ public partial class App : System.Windows.Application
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
 
         // Single instance check
-        _singleInstanceMutex = new Mutex(true, "Global\\PromptClipboard_SingleInstance", out var isNew);
+        _singleInstanceMutex = new Mutex(true, "Global\\" + InstanceName, out var isNew);
         _ownsMutex = isNew;
         if (!isNew)
         {
-            MessageBox.Show("Prompt Clipboard is already running.", "Prompt Clipboard", MessageBoxButton.OK, MessageBoxImage.Information);
+            if (!TryShowRunningInstance())
+                MessageBox.Show("Prompt Clipboard is already running.", "Prompt Clipboard", MessageBoxButton.OK, MessageBoxImage.Information);
             Shutdown();
             return;
         }
+        ListenForSecondLaunch();
 
         Directory.CreateDirectory(AppDataPath);
 
@@ -123,8 +140,11 @@ public partial class App : System.Windows.Application
 
             // Palette window
             _paletteWindow = new PaletteWindow();
-            _paletteWindow.Width = Win32WindowPositioner.DefaultPaletteWidth;
-            _paletteWindow.Height = Win32WindowPositioner.DefaultPaletteHeight;
+            RestorePaletteSize(currentSettings);
+            _paletteWindow.IsVisibleChanged += (_, _) =>
+            {
+                if (!_paletteWindow.IsVisible) SavePaletteSize();
+            };
 
             var paletteVm = _services.GetRequiredService<PaletteViewModel>();
             _paletteWindow.DataContext = paletteVm;
@@ -149,8 +169,13 @@ public partial class App : System.Windows.Application
                 _paletteWindow.HideWindow();
             };
             paletteVm.CopyRequested += OnCopyRequested;
+            paletteVm.CopyRawRequested += OnCopyRawRequested;
+            paletteVm.CopyTextRequested += OnCopyTextRequested;
+            paletteVm.DuplicateRequested += OnDuplicateRequested;
             paletteVm.PinToggleRequested += OnPinToggleRequested;
             paletteVm.DeleteRequested += OnDeleteRequested;
+            paletteVm.UndoDeleteRequested += OnUndoDeleteRequested;
+            paletteVm.SettingsRequested += ShowSettings;
             paletteVm.UpdateRequested += () =>
             {
                 var svc = _services!.GetRequiredService<IUpdateService>();
@@ -171,18 +196,35 @@ public partial class App : System.Windows.Application
             _hotkeyService.HotkeyPressed += OnHotkeyPressed;
 
             var settings = _services.GetRequiredService<ISettingsService>().Load();
-            if (!_hotkeyService.Register(settings.HotkeyModifiers, settings.HotkeyVk))
+            var wantedHotkey = HotkeyText.Format(settings.HotkeyModifiers, settings.HotkeyVk);
+            if (_hotkeyService.Register(settings.HotkeyModifiers, settings.HotkeyVk))
+            {
+                _activeHotkey = wantedHotkey;
+            }
+            else
             {
                 _log.Warning("Primary hotkey {Hotkey} failed, trying fallback Ctrl+Shift+Q", settings.Hotkey);
                 const uint MOD_CTRL_SHIFT = 0x0002 | 0x0004;
-                if (!_hotkeyService.Register(MOD_CTRL_SHIFT, 0x51))
-                {
+                if (_hotkeyService.Register(MOD_CTRL_SHIFT, 0x51))
+                    _activeHotkey = HotkeyText.Format(MOD_CTRL_SHIFT, 0x51);
+                else
                     _log.Warning("Fallback hotkey also failed");
-                }
             }
+
+            // Autostart: apply the setting when it was made in settings.json
+            var autoStart = _services.GetRequiredService<IAutoStartService>();
+            if (settings.AutoStart && !autoStart.IsEnabled)
+                TrySetAutoStart(true);
 
             // Tray icon
             SetupTrayIcon();
+            if (_activeHotkey != wantedHotkey)
+            {
+                _trayIcon!.ShowBalloonTip("Prompt Clipboard",
+                    $"{wantedHotkey} is used by another app. "
+                    + (_activeHotkey != null ? $"{_activeHotkey} opens the palette instead." : "Choose another hotkey in Settings."),
+                    BalloonIcon.Warning);
+            }
 
             // Auto-update: check if a previously downloaded update is pending
             var updateService = _services.GetRequiredService<IUpdateService>();
@@ -207,6 +249,28 @@ public partial class App : System.Windows.Application
             Log.CloseAndFlush();
             throw;
         }
+    }
+
+    // ── Second launch ──────────────────────────────────────────────────
+
+    /// <summary>Asks the instance that is already running to open its palette.</summary>
+    private static bool TryShowRunningInstance()
+    {
+        if (!EventWaitHandle.TryOpenExisting("Local\\" + InstanceName + "_Show", out var request)) return false;
+
+        using (request)
+        {
+            // Windows lets only the app the user just started take the foreground; pass that on
+            ForegroundPermission.GrantToAll();
+            return request.Set();
+        }
+    }
+
+    private void ListenForSecondLaunch()
+    {
+        _showRequest = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\" + InstanceName + "_Show");
+        ThreadPool.RegisterWaitForSingleObject(_showRequest,
+            (_, _) => Dispatcher.BeginInvoke(ShowPaletteFromTray), null, Timeout.Infinite, executeOnlyOnce: false);
     }
 
     // ── Global Exception Handlers ──────────────────────────────────────
@@ -270,6 +334,7 @@ public partial class App : System.Windows.Application
         services.AddSingleton<IWindowPositioner, Win32WindowPositioner>();
         services.AddSingleton<IntegrityLevelChecker>();
         services.AddSingleton<IUpdateService, VelopackUpdateService>();
+        services.AddSingleton<IAutoStartService>(new RegistryAutoStartService(Environment.ProcessPath!));
         services.AddSingleton<PastePromptUseCase>();
         services.AddSingleton<IStartupErrorHandler, StartupErrorHandler>();
         services.AddSingleton<IAnalyticsService>(new SqliteAnalyticsService(AppDataPath, Log.Logger));
@@ -283,10 +348,8 @@ public partial class App : System.Windows.Application
         var iconUri = new Uri("pack://application:,,,/Resources/app.ico", UriKind.Absolute);
         var iconStream = System.Windows.Application.GetResourceStream(iconUri)?.Stream;
 
-        _trayIcon = new TaskbarIcon
-        {
-            ToolTipText = "Prompt Clipboard — Ctrl+Shift+Q"
-        };
+        _trayIcon = new TaskbarIcon();
+        UpdateTrayToolTip();
 
         if (iconStream != null)
         {
@@ -299,6 +362,16 @@ public partial class App : System.Windows.Application
         showItem.Click += (_, _) => ShowPaletteFromTray();
         contextMenu.Items.Add(showItem);
 
+        var settingsItem = new System.Windows.Controls.MenuItem { Header = "Settings" };
+        settingsItem.Click += (_, _) => ShowSettings();
+        contextMenu.Items.Add(settingsItem);
+
+        var autoStartItem = new System.Windows.Controls.MenuItem { Header = "Start with Windows" };
+        autoStartItem.Click += (_, _) => TrySetAutoStart(!autoStartItem.IsChecked);
+        contextMenu.Items.Add(autoStartItem);
+        contextMenu.Opened += (_, _) =>
+            autoStartItem.IsChecked = _services!.GetRequiredService<IAutoStartService>().IsEnabled;
+
         contextMenu.Items.Add(new System.Windows.Controls.Separator());
 
         var exitItem = new System.Windows.Controls.MenuItem { Header = "Exit" };
@@ -309,20 +382,138 @@ public partial class App : System.Windows.Application
         _trayIcon.TrayMouseDoubleClick += (_, _) => ShowPaletteFromTray();
     }
 
+    private void UpdateTrayToolTip()
+        => _trayIcon!.ToolTipText = _activeHotkey == null ? "Prompt Clipboard" : $"Prompt Clipboard — {_activeHotkey}";
+
+    private void SetAutoStart(bool enabled)
+    {
+        _services!.GetRequiredService<IAutoStartService>().SetEnabled(enabled);
+        UpdateSettings(s => s.AutoStart = enabled);
+    }
+
+    private void TrySetAutoStart(bool enabled)
+    {
+        try
+        {
+            SetAutoStart(enabled);
+        }
+        catch (Exception ex)
+        {
+            _log?.Error(ex, "Changing autostart to {Enabled} failed", enabled);
+            _trayIcon?.ShowBalloonTip("Prompt Clipboard", "Couldn't change the startup setting", BalloonIcon.Error);
+        }
+    }
+
+    // ── Settings ───────────────────────────────────────────────────────
+
+    private async void ShowSettings()
+    {
+        if (_services == null || _paletteWindow == null || _paletteWindow.IsDialogOpen) return;
+
+        try
+        {
+            var vm = new SettingsViewModel(
+                _activeHotkey ?? "None",
+                _services.GetRequiredService<IAutoStartService>().IsEnabled,
+                _services.GetRequiredService<ImportExportUseCase>(),
+                TryChangeHotkey,
+                SetAutoStart,
+                Log.Logger);
+            var window = new SettingsWindow(vm);
+            if (_paletteWindow.IsVisible)
+            {
+                window.Owner = _paletteWindow;
+                window.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            }
+
+            _paletteWindow.SuppressDeactivate(true);
+            try
+            {
+                window.ShowDialog();
+            }
+            finally
+            {
+                _paletteWindow.SuppressDeactivate(false);
+            }
+
+            if (_paletteWindow.IsVisible)
+            {
+                await _paletteWindow.ViewModel.ReloadAsync(); // there may be imported prompts
+                _paletteWindow.Activate();
+            }
+        }
+        catch (Exception ex)
+        {
+            _log?.Error(ex, "Settings failed");
+        }
+    }
+
+    private bool TryChangeHotkey(uint modifiers, uint vk)
+    {
+        if (!_hotkeyService!.Register(modifiers, vk)) return false;
+
+        _activeHotkey = HotkeyText.Format(modifiers, vk);
+        UpdateSettings(s => (s.HotkeyModifiers, s.HotkeyVk, s.Hotkey) = (modifiers, vk, _activeHotkey));
+        UpdateTrayToolTip();
+        return true;
+    }
+
+    /// <summary>Changes one setting on top of what is saved now. Call it on the UI thread.</summary>
+    private void UpdateSettings(Action<AppSettings> change)
+    {
+        var service = _services!.GetRequiredService<ISettingsService>();
+        var settings = service.Load();
+        change(settings);
+        service.Save(settings);
+    }
+
+    private void RestorePaletteSize(AppSettings settings)
+    {
+        if (settings.PaletteWidth <= 0 || settings.PaletteHeight <= 0) return;
+
+        var screen = SystemParameters.WorkArea;
+        _paletteWindow!.Width = Math.Clamp(settings.PaletteWidth, _paletteWindow.MinWidth, Math.Max(_paletteWindow.MinWidth, screen.Width));
+        _paletteWindow.Height = Math.Clamp(settings.PaletteHeight, _paletteWindow.MinHeight, Math.Max(_paletteWindow.MinHeight, screen.Height));
+        _savedPaletteSize = new Size(_paletteWindow.Width, _paletteWindow.Height);
+    }
+
+    private Size? _savedPaletteSize;
+
+    private void SavePaletteSize()
+    {
+        if (_paletteWindow is not { WindowState: WindowState.Normal } window) return;
+
+        var size = new Size(Math.Round(window.Width), Math.Round(window.Height));
+        // The default size is not saved, so a later version can change it
+        _savedPaletteSize ??= window.DefaultSize;
+        if (size == _savedPaletteSize) return;
+
+        _savedPaletteSize = size;
+        UpdateSettings(s => (s.PaletteWidth, s.PaletteHeight) = (size.Width, size.Height));
+    }
+
     // ── Show/Hide Palette ──────────────────────────────────────────────
 
     private void ShowPaletteFromTray()
     {
+        if (_paletteWindow == null || _paletteWindow.IsDialogOpen) return;
         _log?.Debug("ShowPaletteFromTray");
         var focusTracker = _services!.GetRequiredService<IFocusTracker>();
         focusTracker.ClearSavedHwnd();
+        if (!_paletteWindow.IsVisible)
+        {
+            var pos = _services!.GetRequiredService<IWindowPositioner>().GetCenteredPosition(_paletteWindow.Width, _paletteWindow.Height);
+            _paletteWindow.Left = pos.X;
+            _paletteWindow.Top = pos.Y;
+        }
         ShowPalette();
     }
 
     private void OnHotkeyPressed()
     {
         _log?.Debug("OnHotkeyPressed, visible={Visible}", _paletteWindow?.IsVisible);
-        if (_paletteWindow == null) return;
+        // Hiding the palette would hide its open dialog too, with the text typed there
+        if (_paletteWindow == null || _paletteWindow.IsDialogOpen) return;
 
         if (_paletteWindow.IsVisible)
         {
@@ -335,7 +526,7 @@ public partial class App : System.Windows.Application
         _log?.Debug("Captured target HWND: {Hwnd}", focusTracker.SavedHwnd);
 
         var positioner = _services!.GetRequiredService<IWindowPositioner>();
-        var pos = positioner.GetPositionNearCaret(focusTracker.SavedHwnd);
+        var pos = positioner.GetPositionNearCaret(focusTracker.SavedHwnd, _paletteWindow.Width, _paletteWindow.Height);
         _paletteWindow.Left = pos.X;
         _paletteWindow.Top = pos.Y;
         _log?.Debug("Palette position: {X},{Y}", pos.X, pos.Y);
@@ -356,21 +547,14 @@ public partial class App : System.Windows.Application
             _paletteWindow.ViewModel.HasTarget = focusTracker.SavedHwnd != IntPtr.Zero;
             _log?.Debug("ShowPalette: hasTarget={HasTarget}", _paletteWindow.ViewModel.HasTarget);
 
-            // Stage: load data BEFORE showing window for correct empty state
-            var countTask = _paletteWindow.ViewModel.RefreshTotalCountAsync();
-            var loadTask = _paletteWindow.ViewModel.LoadPromptsAsync();
-            await Task.WhenAll(countTask, loadTask);
-
-            // Show: data is already loaded, empty state is correct
+            // Data first, so the window does not open with the old list or a wrong empty state.
+            // A failed load shows its error in the palette.
+            await _paletteWindow.ViewModel.ReloadAsync();
             _paletteWindow.ShowAndFocus();
-            _log?.Debug("ShowPalette: loaded {Count} prompts", _paletteWindow.ViewModel.Prompts.Count);
         }
         catch (Exception ex)
         {
             _log?.Error(ex, "ShowPalette failed");
-            _paletteWindow.ViewModel.SetTransientLoadError(
-                "Couldn't load prompts. Check database file/permissions and try again.");
-            _paletteWindow.ShowAndFocus();
         }
         finally
         {
@@ -381,141 +565,76 @@ public partial class App : System.Windows.Application
     // ── Edit / Create ──────────────────────────────────────────────────
 
     private async void OnEditRequested(Prompt prompt)
-    {
-        _log?.Information("OnEditRequested: prompt={Id} '{Title}'", prompt.Id, prompt.Title);
-        if (_services == null || _paletteWindow == null) return;
+        => await ShowEditorAsync(vm => vm.LoadForEdit(prompt));
 
-        try
-        {
-            _paletteWindow.SuppressDeactivate(true);
-            try
-            {
-                var vm = new EditorViewModel(_services.GetRequiredService<IPromptRepository>());
-                vm.LoadForEdit(prompt);
-                var editor = new EditorWindow();
-                editor.Initialize(vm);
-                editor.Owner = _paletteWindow;
-                editor.ShowDialog();
-                _log?.Debug("Editor closed for prompt {Id}", prompt.Id);
-            }
-            finally
-            {
-                _paletteWindow.SuppressDeactivate(false);
-            }
-
-            await _paletteWindow.ViewModel.LoadPromptsAsync();
-            _paletteWindow.Activate();
-        }
-        catch (Exception ex)
-        {
-            _log?.Error(ex, "OnEditRequested failed for prompt {Id}", prompt.Id);
-        }
-    }
+    private async void OnDuplicateRequested(Prompt prompt)
+        => await ShowEditorAsync(vm => vm.LoadForDuplicate(prompt));
 
     private async void OnCreateRequested()
-    {
-        _log?.Information("OnCreateRequested");
-        if (_services == null || _paletteWindow == null) return;
-
-        try
-        {
-            _paletteWindow.SuppressDeactivate(true);
-            try
-            {
-                var vm = new EditorViewModel(_services.GetRequiredService<IPromptRepository>());
-                vm.LoadForCreate();
-                var editor = new EditorWindow();
-                editor.Initialize(vm);
-                editor.Owner = _paletteWindow;
-                editor.ShowDialog();
-                _log?.Debug("Create editor closed");
-            }
-            finally
-            {
-                _paletteWindow.SuppressDeactivate(false);
-            }
-
-            await _paletteWindow.ViewModel.RefreshTotalCountAsync();
-            await _paletteWindow.ViewModel.LoadPromptsAsync();
-            _paletteWindow.Activate();
-        }
-        catch (Exception ex)
-        {
-            _log?.Error(ex, "OnCreateRequested failed");
-        }
-    }
+        => await ShowEditorAsync(vm => vm.LoadForCreate());
 
     private async void OnCreateWithTitleRequested(string title, string? tag, string? lang)
+        => await ShowEditorAsync(vm => vm.LoadForCreate(title, tag, lang));
+
+    private async Task ShowEditorAsync(Action<EditorViewModel> load)
     {
-        _log?.Information("OnCreateWithTitleRequested: title='{Title}', tag='{Tag}', lang='{Lang}'", title, tag, lang);
         if (_services == null || _paletteWindow == null) return;
 
         try
         {
+            var vm = new EditorViewModel(
+                _services.GetRequiredService<IPromptRepository>(),
+                _services.GetRequiredService<ITagSuggestionRepository>(),
+                Log.Logger);
+            load(vm);
+            _log?.Debug("Editor opened: {Title}", vm.WindowTitle);
+
             _paletteWindow.SuppressDeactivate(true);
             try
             {
-                var vm = new EditorViewModel(_services.GetRequiredService<IPromptRepository>());
-                vm.LoadForCreate();
-                vm.Title = title;
-                if (tag != null) vm.TagsInput = tag;
-                if (lang != null) vm.Lang = lang;
-                var editor = new EditorWindow();
+                var editor = new EditorWindow { Owner = _paletteWindow };
                 editor.Initialize(vm);
-                editor.Owner = _paletteWindow;
                 editor.ShowDialog();
-                _log?.Debug("CreateWithTitle editor closed");
             }
             finally
             {
                 _paletteWindow.SuppressDeactivate(false);
             }
 
-            await _paletteWindow.ViewModel.RefreshTotalCountAsync();
-            await _paletteWindow.ViewModel.LoadPromptsAsync();
+            if (vm.CreatedPromptId is { } id)
+                await _paletteWindow.ViewModel.ReloadAndSelectAsync(id);
+            else
+                await _paletteWindow.ViewModel.ReloadAsync();
+            if (vm.DeletedPrompt != null)
+                _paletteWindow.ViewModel.ShowDeleted(vm.DeletedPrompt);
             _paletteWindow.Activate();
         }
         catch (Exception ex)
         {
-            _log?.Error(ex, "OnCreateWithTitleRequested failed");
+            _log?.Error(ex, "Editing a prompt failed");
+            _paletteWindow.ViewModel.ShowToast("The editor failed. The log has the details.", isError: true);
         }
     }
 
-    // ── Copy / Pin ─────────────────────────────────────────────────────
-
-    private void OnCopyRequested(Prompt prompt)
-    {
-        _log?.Debug("OnCopyRequested: prompt={Id}", prompt.Id);
-        try
-        {
-            var clipService = _services!.GetRequiredService<IClipboardService>();
-            clipService.SetTextWithMarker(prompt.Body, Guid.NewGuid());
-            _trayIcon?.ShowBalloonTip("Prompt Clipboard", "Prompt copied to clipboard", BalloonIcon.Info);
-        }
-        catch (Exception ex)
-        {
-            _log?.Warning(ex, "Failed to copy to clipboard");
-        }
-    }
+    // ── Pin / Delete ───────────────────────────────────────────────────
 
     private async void OnPinToggleRequested(Prompt prompt)
     {
-        _log?.Debug("OnPinToggleRequested: prompt={Id}, wasPinned={Pinned}", prompt.Id, prompt.IsPinned);
         if (_services == null || _paletteWindow == null) return;
 
+        prompt.IsPinned = !prompt.IsPinned;
         try
         {
-            var repo = _services.GetRequiredService<IPromptRepository>();
-            prompt.IsPinned = !prompt.IsPinned;
-            prompt.UpdatedAt = DateTime.UtcNow;
-            await repo.UpdateAsync(prompt);
-            await _paletteWindow.ViewModel.LoadPromptsAsync();
+            await _services.GetRequiredService<IPromptRepository>().UpdateAsync(prompt);
             _log?.Debug("Pin toggled for prompt {Id}, isPinned={Pinned}", prompt.Id, prompt.IsPinned);
         }
         catch (Exception ex)
         {
+            prompt.IsPinned = !prompt.IsPinned;
             _log?.Error(ex, "OnPinToggleRequested failed for prompt {Id}", prompt.Id);
+            _paletteWindow.ViewModel.ShowToast("Couldn't save the change", isError: true);
         }
+        await _paletteWindow.ViewModel.LoadPromptsAsync();
     }
 
     private async void OnDeleteRequested(Prompt prompt)
@@ -528,13 +647,7 @@ public partial class App : System.Windows.Application
             _paletteWindow.SuppressDeactivate(true);
             try
             {
-                var result = MessageBox.Show(
-                    $"Delete prompt \"{prompt.Title}\"?",
-                    "Prompt Clipboard",
-                    MessageBoxButton.YesNo,
-                    MessageBoxImage.Question);
-
-                if (result != MessageBoxResult.Yes)
+                if (!ConfirmDialog.Ask(_paletteWindow, $"Delete \"{prompt.Title}\"?", "Delete"))
                     return;
             }
             finally
@@ -542,16 +655,34 @@ public partial class App : System.Windows.Application
                 _paletteWindow.SuppressDeactivate(false);
             }
 
-            var repo = _services.GetRequiredService<IPromptRepository>();
-            await repo.DeleteAsync(prompt.Id);
+            await _services.GetRequiredService<IPromptRepository>().DeleteAsync(prompt.Id);
             _log?.Information("Prompt {Id} deleted", prompt.Id);
-            await _paletteWindow.ViewModel.RefreshTotalCountAsync();
-            await _paletteWindow.ViewModel.LoadPromptsAsync();
+            await _paletteWindow.ViewModel.ReloadAsync();
+            _paletteWindow.ViewModel.ShowDeleted(prompt);
             _paletteWindow.Activate();
         }
         catch (Exception ex)
         {
             _log?.Error(ex, "OnDeleteRequested failed for prompt {Id}", prompt.Id);
+            _paletteWindow.ViewModel.ShowToast("Couldn't delete the prompt", isError: true);
+        }
+    }
+
+    private async void OnUndoDeleteRequested(Prompt prompt)
+    {
+        if (_services == null || _paletteWindow == null) return;
+
+        try
+        {
+            var id = await _services.GetRequiredService<IPromptRepository>().CreateAsync(prompt);
+            _log?.Information("Deleted prompt restored as {Id}", id);
+            await _paletteWindow.ViewModel.ReloadAndSelectAsync(id);
+        }
+        catch (Exception ex)
+        {
+            _log?.Error(ex, "Restoring a deleted prompt failed");
+            _paletteWindow.ViewModel.ShowDeleted(prompt); // so that the user can try again
+            _paletteWindow.ViewModel.ShowToast("Couldn't restore the prompt. Press Ctrl+Z to try again.", isError: true);
         }
     }
 
@@ -561,14 +692,11 @@ public partial class App : System.Windows.Application
     {
         try
         {
-            var settingsService = _services!.GetRequiredService<ISettingsService>();
-            var appSettings = settingsService.Load();
-
             var updateService = _services!.GetRequiredService<IUpdateService>();
             var version = await updateService.CheckAndDownloadAsync();
 
-            appSettings.LastUpdateCheckUtc = DateTime.UtcNow;
-            settingsService.Save(appSettings);
+            // The download can take minutes: settings changed meanwhile must stay
+            Dispatcher.Invoke(() => UpdateSettings(s => s.LastUpdateCheckUtc = DateTime.UtcNow));
 
             if (version != null)
             {
@@ -624,6 +752,7 @@ public partial class App : System.Windows.Application
     protected override void OnExit(ExitEventArgs e)
     {
         _log?.Information("=== OnExit ===");
+        _showRequest?.Dispose();
         _hotkeyService?.Dispose();
         _trayIcon?.Dispose();
         _services?.Dispose();

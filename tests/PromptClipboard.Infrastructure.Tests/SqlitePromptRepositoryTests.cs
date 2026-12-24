@@ -523,4 +523,77 @@ public class SqlitePromptRepositoryTests : IDisposable
     {
         _connection.Dispose();
     }
+
+    [Theory]
+    [InlineData("trans", 1)]
+    [InlineData("\"trans\"", 0)]
+    [InlineData("\"text translation\"", 1)]
+    [InlineData("перев", 1)]
+    [InlineData("ПЕРЕВ", 1)]
+    [InlineData("translation -перевод", 0)]
+    [InlineData("-- translation", 1)]
+    [InlineData("folder:\"MY WORK\"", 1)]
+    public async Task SearchAdvanced_TypedText_FindsPrompts(string text, int expected)
+    {
+        await _repo.CreateAsync(new Prompt { Title = "Text translation", Body = "Перевод текста", Folder = "My work" });
+
+        var found = await _repo.SearchAsync(PromptClipboard.Application.Services.SearchQueryParser.Parse(text));
+
+        Assert.Equal(expected, found.Count);
+    }
+
+    [Fact]
+    public async Task SearchAdvanced_Limit_ReturnsOneMoreThanAsked()
+    {
+        for (var i = 0; i < 120; i++)
+            await _repo.CreateAsync(new Prompt { Title = $"P{i}", Body = "b" });
+
+        Assert.Equal(101, (await _repo.SearchAsync(new SearchQuery { Limit = 100 })).Count);
+        Assert.Equal(120, (await _repo.SearchAsync(new SearchQuery { Limit = 150 })).Count);
+    }
+
+    [Fact]
+    public async Task SearchAdvanced_HasTemplate_IgnoresBracesThatAreNoPlaceholder()
+    {
+        await _repo.CreateAsync(new Prompt { Title = "Template", Body = "Hello {{ name }}" });
+        await _repo.CreateAsync(new Prompt { Title = "Code", Body = "style={{ color: 'red' }}" });
+
+        var found = await _repo.SearchAsync(new SearchQuery { HasTemplate = true });
+
+        Assert.Equal("Template", Assert.Single(found).Title);
+    }
+
+    [Fact]
+    public async Task Update_PromptLoadedBeforeItWasUsed_KeepsUsageCounters()
+    {
+        var id = await _repo.CreateAsync(new Prompt { Title = "T", Body = "b" });
+        var stale = (await _repo.GetByIdAsync(id))!;
+        await _repo.MarkUsedAsync(id, DateTime.UtcNow);
+
+        stale.IsPinned = true;
+        await _repo.UpdateAsync(stale);
+
+        var saved = (await _repo.GetByIdAsync(id))!;
+        Assert.True(saved.IsPinned);
+        Assert.Equal(1, saved.UseCount);
+        Assert.NotNull(saved.LastUsedAt);
+    }
+
+    [Fact]
+    public async Task Create_DeletedPrompt_RestoresTagsUsageAndSearch()
+    {
+        var prompt = new Prompt { Title = "Greeting", Body = "Hello", IsPinned = true };
+        prompt.SetTags(["mail"]);
+        var id = await _repo.CreateAsync(prompt);
+        await _repo.MarkUsedAsync(id, DateTime.UtcNow);
+        var deleted = (await _repo.GetByIdAsync(id))!;
+        await _repo.DeleteAsync(id);
+
+        var restoredId = await _repo.CreateAsync(deleted);
+
+        var found = Assert.Single(await _repo.SearchAsync(new SearchQuery { FreeTextTerms = ["greet"], IncludeTags = ["mail"] }));
+        Assert.Equal(restoredId, found.Id);
+        Assert.Equal(1, found.UseCount);
+        Assert.True(found.IsPinned);
+    }
 }

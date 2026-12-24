@@ -1,94 +1,81 @@
 <Window x:Class="PromptClipboard.App.Views.EditorWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:PromptClipboard.App"
         Title="{Binding WindowTitle}"
-        Width="600" Height="500"
-        MinWidth="400" MinHeight="350"
-        WindowStartupLocation="CenterScreen"
+        Width="640" Height="600" MinWidth="460" MinHeight="420"
+        WindowStartupLocation="CenterScreen" ShowInTaskbar="False"
         Background="#1a1b2e"
-        Foreground="#e2e8f0">
-    <Grid Margin="20">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
+        FocusManager.FocusedElement="{Binding ElementName=TitleBox}">
+    <Window.Resources>
+        <ResourceDictionary Source="/PromptClipboard.App;component/Themes/DarkTheme.xaml"/>
+    </Window.Resources>
+    <Window.InputBindings>
+        <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}"/>
+        <KeyBinding Gesture="Ctrl+Enter" Command="{Binding SaveCommand}"/>
+    </Window.InputBindings>
+    <DockPanel Margin="20">
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,16,0,0" LastChildFill="False">
+            <Button Content="Delete" Click="DeleteButton_Click" Style="{StaticResource DangerButton}"
+                    Visibility="{Binding CanDelete, Converter={x:Static local:Converters.BoolToVisibilityConverter}}"/>
+            <Button DockPanel.Dock="Right" Content="Save (Ctrl+S)" Command="{Binding SaveCommand}" Style="{StaticResource PrimaryButton}"
+                    AutomationProperties.Name="Save"/>
+            <Button DockPanel.Dock="Right" Content="Cancel (Esc)" IsCancel="True" Style="{StaticResource SecondaryButton}"
+                    Margin="0,0,8,0" AutomationProperties.Name="Cancel"/>
+        </DockPanel>
 
-        <TextBlock Grid.Row="0" Text="Title" Margin="0,0,0,4" FontSize="12" Foreground="#94a3b8"/>
-        <TextBox Grid.Row="1" Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}"
-                Background="#242540" Foreground="#e2e8f0" BorderBrush="#3d3e6b"
-                Padding="8" Margin="0,0,0,12" FontSize="14"/>
+        <TextBlock DockPanel.Dock="Bottom" Text="{Binding ErrorText}" Foreground="{StaticResource DangerTextBrush}" FontSize="12"
+                   Margin="0,12,0,0" TextWrapping="Wrap"
+                   Visibility="{Binding ErrorText, Converter={x:Static local:Converters.StringNotEmptyToVisibleConverter}}"/>
 
-        <TextBox Grid.Row="2" Text="{Binding Body, UpdateSourceTrigger=PropertyChanged}"
-                Background="#242540" Foreground="#e2e8f0" BorderBrush="#3d3e6b"
-                Padding="8" Margin="0,0,0,12" AcceptsReturn="True" AcceptsTab="True"
-                TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontSize="13"
-                FontFamily="Consolas"/>
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
 
-        <TextBlock Grid.Row="3" Text="Tags (comma-separated)" Margin="0,0,0,4" FontSize="12" Foreground="#94a3b8"/>
-        <TextBox Grid.Row="4" Text="{Binding TagsInput, UpdateSourceTrigger=PropertyChanged}"
-                Background="#242540" Foreground="#e2e8f0" BorderBrush="#3d3e6b"
-                Padding="8" Margin="0,0,0,12" FontSize="13"/>
-
-        <Grid Grid.Row="5" Margin="0,0,0,12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <StackPanel Grid.Column="0" Margin="0,0,8,0">
-                <TextBlock Text="Folder" Margin="0,0,0,4" FontSize="12" Foreground="#94a3b8"/>
-                <TextBox Text="{Binding Folder, UpdateSourceTrigger=PropertyChanged}"
-                        Background="#242540" Foreground="#e2e8f0" BorderBrush="#3d3e6b" Padding="8" FontSize="13"/>
+            <StackPanel>
+                <TextBlock Text="Title" Style="{StaticResource FieldLabel}"/>
+                <TextBox x:Name="TitleBox" Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}"
+                         Style="{StaticResource DarkTextBox}" FontSize="14" AutomationProperties.Name="Title"/>
             </StackPanel>
-            <StackPanel Grid.Column="1" Margin="0,0,8,0">
-                <TextBlock Text="Language" Margin="0,0,0,4" FontSize="12" Foreground="#94a3b8"/>
-                <TextBox Text="{Binding Lang, UpdateSourceTrigger=PropertyChanged}"
-                        Background="#242540" Foreground="#e2e8f0" BorderBrush="#3d3e6b" Padding="8" FontSize="13"/>
+
+            <DockPanel Grid.Row="1" Margin="0,12,0,0">
+                <TextBlock DockPanel.Dock="Top" Text="Text. Use {{name}} or {{name|default=value}} for parts to fill in"
+                           Style="{StaticResource FieldLabel}"/>
+                <TextBox Text="{Binding Body, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkTextBox}"
+                         AcceptsReturn="True" AcceptsTab="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                         FontFamily="Consolas" AutomationProperties.Name="Text"/>
+            </DockPanel>
+
+            <StackPanel Grid.Row="2" Margin="0,12,0,0">
+                <TextBlock Text="Tags (comma separated)" Style="{StaticResource FieldLabel}"/>
+                <TextBox x:Name="TagsBox" Text="{Binding TagsInput, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkTextBox}"
+                         AutomationProperties.Name="Tags"/>
+                <ItemsControl Style="{StaticResource TagSuggestionList}" ButtonBase.Click="TagSuggestion_Click"/>
             </StackPanel>
-            <CheckBox Grid.Column="2" Content="Pinned" IsChecked="{Binding IsPinned}"
-                     Foreground="#e2e8f0" VerticalAlignment="Bottom" Margin="0,0,0,4"/>
+
+            <Grid Grid.Row="3" Margin="0,12,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Margin="0,0,12,0">
+                    <TextBlock Text="Folder" Style="{StaticResource FieldLabel}"/>
+                    <TextBox Text="{Binding Folder, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkTextBox}"
+                             AutomationProperties.Name="Folder"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Margin="0,0,16,0">
+                    <TextBlock Text="Language" Style="{StaticResource FieldLabel}"/>
+                    <TextBox Text="{Binding Lang, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkTextBox}"
+                             AutomationProperties.Name="Language"/>
+                </StackPanel>
+                <CheckBox Grid.Column="2" Content="Pinned" IsChecked="{Binding IsPinned}" Style="{StaticResource DarkCheckBox}"
+                          VerticalAlignment="Bottom" Margin="0,0,0,7"/>
+            </Grid>
         </Grid>
-
-        <StackPanel Grid.Row="7" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
-            <Button Content="Delete" Command="{Binding DeleteCommand}"
-                   Background="#dc2626" Foreground="White" BorderThickness="0"
-                   Padding="16,8" Margin="0,0,8,0" Cursor="Hand">
-                <Button.Template>
-                    <ControlTemplate TargetType="Button">
-                        <Border Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                    </ControlTemplate>
-                </Button.Template>
-            </Button>
-            <Button Content="Cancel" Command="{Binding CancelCommand}"
-                   Background="#374151" Foreground="White" BorderThickness="0"
-                   Padding="16,8" Margin="0,0,8,0" Cursor="Hand">
-                <Button.Template>
-                    <ControlTemplate TargetType="Button">
-                        <Border Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                    </ControlTemplate>
-                </Button.Template>
-            </Button>
-            <Button Content="Save" Command="{Binding SaveCommand}"
-                   Background="#6366f1" Foreground="White" BorderThickness="0"
-                   Padding="16,8" Cursor="Hand">
-                <Button.Template>
-                    <ControlTemplate TargetType="Button">
-                        <Border Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                    </ControlTemplate>
-                </Button.Template>
-            </Button>
-        </StackPanel>
-    </Grid>
+    </DockPanel>
 </Window>

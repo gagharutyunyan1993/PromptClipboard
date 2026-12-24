@@ -1,0 +1,79 @@
+<UserControl x:Class="PromptClipboard.App.Views.QuickAddView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:PromptClipboard.App"
+             xmlns:vm="clr-namespace:PromptClipboard.App.ViewModels">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/PromptClipboard.App;component/Themes/DarkTheme.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <DockPanel>
+        <!-- Always visible, so Save never ends up below the fold -->
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,12,0,0">
+            <Button Content="Save (Ctrl+Enter)" Command="{Binding SaveCommand}" Style="{StaticResource PrimaryButton}"
+                    Margin="0,0,8,0" AutomationProperties.Name="Save prompt"/>
+            <Button Content="Cancel (Esc)" Command="{Binding CancelCommand}" Style="{StaticResource SecondaryButton}"
+                    AutomationProperties.Name="Cancel quick add"/>
+        </StackPanel>
+
+        <TextBlock DockPanel.Dock="Bottom" Text="{Binding ErrorText}" Foreground="{StaticResource DangerTextBrush}" FontSize="12"
+                   Margin="0,8,0,0" TextWrapping="Wrap"
+                   Visibility="{Binding ErrorText, Converter={x:Static local:Converters.StringNotEmptyToVisibleConverter}}"/>
+
+        <!-- Duplicate Warning -->
+        <Border DockPanel.Dock="Bottom" Margin="0,8,0,0" CornerRadius="6" Padding="8,6"
+                Visibility="{Binding DuplicateWarning, Converter={x:Static local:Converters.StringNotEmptyToVisibleConverter}}">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="Background" Value="{StaticResource WarningBgBrush}"/>
+                    <Setter Property="TextElement.Foreground" Value="{StaticResource WarningTextBrush}"/>
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding DuplicateSeverity}" Value="{x:Static vm:DuplicateSeverity.Hard}">
+                            <Setter Property="Background" Value="{StaticResource DangerBgBrush}"/>
+                            <Setter Property="TextElement.Foreground" Value="{StaticResource DangerTextBrush}"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <StackPanel>
+                <TextBlock Text="{Binding DuplicateWarning}" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                <StackPanel Orientation="Horizontal">
+                    <Button Content="Save anyway" Command="{Binding SaveAnywayCommand}" Style="{StaticResource PrimaryButton}"
+                            Padding="10,4" Margin="0,0,6,0"/>
+                    <Button Content="Open existing" Command="{Binding OpenDuplicateCommand}" Style="{StaticResource SecondaryButton}"
+                            Padding="10,4" Margin="0,0,6,0"/>
+                    <Button Content="Cancel" Command="{Binding CancelDuplicateCommand}" Style="{StaticResource SecondaryButton}"
+                            Padding="10,4" AutomationProperties.Name="Cancel duplicate warning"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+                <TextBlock Text="Quick Add" Foreground="{StaticResource TextBrush}" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,12"/>
+
+                <TextBlock Text="Title" Style="{StaticResource FieldLabel}"/>
+                <TextBox x:Name="TitleBox" Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkTextBox}"
+                         AutomationProperties.Name="Prompt title"/>
+
+                <TextBlock Text="Body" Style="{StaticResource FieldLabel}" Margin="0,8,0,4"/>
+                <TextBox x:Name="BodyBox" Text="{Binding Body, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkTextBox}"
+                         AcceptsReturn="True" TextWrapping="Wrap" MinHeight="80" MaxHeight="160"
+                         VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Prompt body"/>
+
+                <TextBlock Text="Tags (comma separated)" Style="{StaticResource FieldLabel}" Margin="0,8,0,4"/>
+                <TextBox x:Name="TagsBox" Text="{Binding TagsInput, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkTextBox}"
+                         AutomationProperties.Name="Tags"/>
+                <ItemsControl Style="{StaticResource TagSuggestionList}" ButtonBase.Click="TagSuggestion_Click"/>
+
+                <TextBlock Text="Language" Style="{StaticResource FieldLabel}" Margin="0,8,0,4"/>
+                <TextBox Text="{Binding Lang, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource DarkTextBox}"
+                         Width="120" HorizontalAlignment="Left" AutomationProperties.Name="Language"/>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</UserControl>

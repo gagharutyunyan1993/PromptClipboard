@@ -67,4 +67,23 @@ public class PromptTests
         var tags = prompt.GetTags();
         Assert.Empty(tags);
     }
+
+    [Theory]
+    [InlineData("\r\n  First line  \r\nSecond", "First line")]
+    [InlineData("  \n ", "")]
+    public void TitleFromBody_TakesFirstLineWithText(string body, string expected)
+        => Assert.Equal(expected, Prompt.TitleFromBody(body));
+
+    [Fact]
+    public void TitleFromBody_LongLine_IsShortenedWithoutSplittingAnEmoji()
+        => Assert.Equal(new string('a', 59) + "…", Prompt.TitleFromBody(new string('a', 59) + "😀 and more"));
+
+    [Theory]
+    [InlineData("{{name}}", true)]
+    [InlineData("{{ first name | default=x }}", true)]
+    [InlineData("style={{ color: 'red' }}", false)]
+    [InlineData("{{}}", false)]
+    [InlineData(null, false)]
+    public void HasPlaceholders_ReturnsWhetherThereIsSomethingToFill(string? text, bool expected)
+        => Assert.Equal(expected, TemplateSyntax.HasPlaceholders(text));
 }

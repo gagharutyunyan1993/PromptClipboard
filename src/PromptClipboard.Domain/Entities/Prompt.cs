@@ -37,5 +37,16 @@ public sealed class Prompt
         TagsText = string.Join(" ", normalized);
     }
 
-    public bool HasTemplateVariables() => Body.Contains("{{");
+    /// <summary>A title for a prompt saved without one: its first line with text, shortened.</summary>
+    public static string TitleFromBody(string body)
+    {
+        const int max = 60;
+        var line = body.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? string.Empty;
+        if (line.Length <= max) return line;
+
+        var cut = char.IsHighSurrogate(line[max - 1]) ? max - 1 : max;
+        return line[..cut].TrimEnd() + "…";
+    }
+
+    public bool HasTemplateVariables() => TemplateSyntax.HasPlaceholders(Body);
 }

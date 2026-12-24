@@ -3,6 +3,7 @@ namespace PromptClipboard.App.Tests;
 using PromptClipboard.App.Tests.Fakes;
 using PromptClipboard.App.ViewModels;
 using PromptClipboard.Domain.Entities;
+using Serilog;
 
 public sealed class EditorViewModelTests
 {
@@ -12,7 +13,7 @@ public sealed class EditorViewModelTests
 
     public EditorViewModelTests()
     {
-        _sut = new EditorViewModel(_repo);
+        _sut = new EditorViewModel(_repo, _repo, new LoggerConfiguration().CreateLogger());
         _sut.RequestClose += result => _closeResult = result;
     }
 
@@ -151,5 +152,81 @@ public sealed class EditorViewModelTests
         Assert.Contains("tag1", tags);
         Assert.Contains("tag2", tags);
         Assert.DoesNotContain("", tags);
+    }
+
+    [Fact]
+    public async Task SaveAsync_RepositoryFails_KeepsEditorOpenWithError()
+    {
+        _sut.LoadForCreate("Title");
+        _sut.Body = "typed text";
+        _repo.ThrowOnWrite = true;
+
+        await _sut.SaveCommand.ExecuteAsync(null);
+
+        Assert.NotNull(_sut.ErrorText);
+        Assert.Equal("typed text", _sut.Body);
+        Assert.Null(_closeResult);
+    }
+
+    [Fact]
+    public async Task LoadForDuplicate_Save_CreatesCopyAndKeepsOriginal()
+    {
+        var original = new Prompt { Id = 1, Title = "Greeting", Body = "Hello", Folder = "work", IsPinned = true };
+        original.SetTags(["a"]);
+        _repo.Prompts.Add(original);
+
+        _sut.LoadForDuplicate(original);
+        await _sut.SaveCommand.ExecuteAsync(null);
+
+        Assert.Equal("Greeting", original.Title);
+        var copy = _repo.Prompts[1];
+        Assert.Equal(copy.Id, _sut.CreatedPromptId);
+        Assert.Equal("Greeting (copy)", copy.Title);
+        Assert.Equal("Hello", copy.Body);
+        Assert.Equal("work", copy.Folder);
+        Assert.Equal(["a"], copy.GetTags());
+        Assert.False(copy.IsPinned);
+        Assert.False(_sut.CanDelete);
+    }
+
+    [Fact]
+    public void HasUnsavedChanges_OnlyAfterEditing()
+    {
+        _sut.LoadForDuplicate(new Prompt { Title = "T", Body = "b" });
+        Assert.False(_sut.HasUnsavedChanges);
+
+        _sut.Body = "changed";
+        Assert.True(_sut.HasUnsavedChanges);
+
+        _sut.Body = "b";
+        Assert.False(_sut.HasUnsavedChanges);
+    }
+
+    [Fact]
+    public async Task DeleteAsync_ExistingPrompt_KeepsItForUndo()
+    {
+        var prompt = new Prompt { Id = 5, Title = "T", Body = "b" };
+        _repo.Prompts.Add(prompt);
+        _sut.LoadForEdit(prompt);
+
+        await _sut.DeleteCommand.ExecuteAsync(null);
+
+        Assert.Same(prompt, _sut.DeletedPrompt);
+    }
+
+    [Fact]
+    public void AcceptTag_CompletesTheLastTag()
+    {
+        var tagged = new Prompt { Id = 1, Title = "T" };
+        tagged.SetTags(["email", "work"]);
+        _repo.Prompts.Add(tagged);
+        _sut.LoadForCreate();
+
+        _sut.TagsInput = "work, em";
+        Assert.Equal(["email"], _sut.TagSuggestions);
+        _sut.AcceptTagCommand.Execute("email");
+
+        Assert.Equal("work, email, ", _sut.TagsInput);
+        Assert.Empty(_sut.TagSuggestions);
     }
 }

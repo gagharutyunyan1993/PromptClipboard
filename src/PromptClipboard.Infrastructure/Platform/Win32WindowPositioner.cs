@@ -6,9 +6,6 @@ using System.Runtime.InteropServices;
 
 public sealed class Win32WindowPositioner : IWindowPositioner
 {
-    public const int DefaultPaletteWidth = 700;
-    public const int DefaultPaletteHeight = 500;
-
     private readonly ILogger _log;
 
     public Win32WindowPositioner(ILogger log)
@@ -16,7 +13,7 @@ public sealed class Win32WindowPositioner : IWindowPositioner
         _log = log;
     }
 
-    public ScreenPosition GetPositionNearCaret(IntPtr targetHwnd)
+    public ScreenPosition GetPositionNearCaret(IntPtr targetHwnd, double width, double height)
     {
         var threadId = NativeMethods.GetWindowThreadProcessId(targetHwnd, out _);
 
@@ -37,7 +34,7 @@ public sealed class Win32WindowPositioner : IWindowPositioner
             var monitor = NativeMethods.MonitorFromPoint(pt, NativeMethods.MONITOR_DEFAULTTONEAREST);
             dpiScale = GetDpiScale(monitor);
 
-            var clamped = ClampToMonitor(screenX, screenY, monitor, dpiScale);
+            var clamped = ClampToMonitor(screenX, screenY, width, height, monitor, dpiScale);
             return new ScreenPosition { X = clamped.X, Y = clamped.Y, DpiScale = dpiScale };
         }
 
@@ -47,11 +44,29 @@ public sealed class Win32WindowPositioner : IWindowPositioner
         {
             var monitor = NativeMethods.MonitorFromPoint(cursorPt, NativeMethods.MONITOR_DEFAULTTONEAREST);
             dpiScale = GetDpiScale(monitor);
-            var clamped = ClampToMonitor(cursorPt.X, cursorPt.Y + 20, monitor, dpiScale);
+            var clamped = ClampToMonitor(cursorPt.X, cursorPt.Y + 20, width, height, monitor, dpiScale);
             return new ScreenPosition { X = clamped.X, Y = clamped.Y, DpiScale = dpiScale };
         }
 
         return new ScreenPosition { X = 100, Y = 100, DpiScale = 1.0 };
+    }
+
+    public ScreenPosition GetCenteredPosition(double width, double height)
+    {
+        NativeMethods.GetCursorPos(out var cursor);
+        var monitor = NativeMethods.MonitorFromPoint(cursor, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        var dpiScale = GetDpiScale(monitor);
+        var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+        if (!NativeMethods.GetMonitorInfo(monitor, ref mi))
+            return new ScreenPosition { X = 100, Y = 100, DpiScale = dpiScale };
+
+        var work = mi.rcWork;
+        return new ScreenPosition
+        {
+            X = work.Left / dpiScale + Math.Max(0, ((work.Right - work.Left) / dpiScale - width) / 2),
+            Y = work.Top / dpiScale + Math.Max(0, ((work.Bottom - work.Top) / dpiScale - height) / 2),
+            DpiScale = dpiScale
+        };
     }
 
     private static double GetDpiScale(IntPtr monitor)
@@ -61,15 +76,15 @@ public sealed class Win32WindowPositioner : IWindowPositioner
         return 1.0;
     }
 
-    private static (double X, double Y) ClampToMonitor(int x, int y, IntPtr monitor, double dpiScale)
+    private static (double X, double Y) ClampToMonitor(int x, int y, double width, double height, IntPtr monitor, double dpiScale)
     {
         var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
         if (!NativeMethods.GetMonitorInfo(monitor, ref mi))
             return (x / dpiScale, y / dpiScale);
 
         var work = mi.rcWork;
-        var clampedX = Math.Max(work.Left, Math.Min(x, work.Right - DefaultPaletteWidth));
-        var clampedY = Math.Max(work.Top, Math.Min(y, work.Bottom - DefaultPaletteHeight));
+        var clampedX = Math.Max(work.Left, Math.Min(x, work.Right - width * dpiScale));
+        var clampedY = Math.Max(work.Top, Math.Min(y, work.Bottom - height * dpiScale));
 
         // WPF uses device-independent pixels
         return (clampedX / dpiScale, clampedY / dpiScale);
